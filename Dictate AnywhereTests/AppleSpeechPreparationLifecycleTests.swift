@@ -12,7 +12,7 @@ final class AppleSpeechPreparationLifecycleTests: XCTestCase {
         let factory = AppleSpeechPreparationFactory(
             gate: gate, staleSession: staleSession, currentSession: currentSession
         )
-        let engine = AppleSpeechEngine(sessionFactory: { language, vocabulary in
+        let engine = AppleSpeechEngine(sessionFactory: { language, vocabulary, _ in
             try await factory.makeSession(language: language, vocabulary: vocabulary)
         })
 

@@ -23,8 +23,9 @@ protocol AppleSpeechSessionProtocol: AnyObject, Sendable {
 
 @Observable
 final class AppleSpeechEngine: TranscriptionEngine {
+    typealias TranscriptHandler = @Sendable (String, Bool) -> Void
     typealias SessionFactory = @MainActor @Sendable (
-        SupportedLanguage, [String]
+        SupportedLanguage, [String], _ onTranscript: @escaping TranscriptHandler
     ) async throws -> any AppleSpeechSessionProtocol
     typealias AudioCaptureFactory = @Sendable (
         _ deviceID: AudioDeviceID?,
@@ -198,18 +199,16 @@ final class AppleSpeechEngine: TranscriptionEngine {
         let factory = sessionFactory
         let task = Task { @MainActor [weak self] in
             let session: any AppleSpeechSessionProtocol
+            let onTranscript: TranscriptHandler = { [weak self] text, isPartial in
+                self?.acceptTranscript(text, isPartial: isPartial, recordingID: generation)
+            }
             if let factory {
-                session = try await factory(language, vocabulary)
+                session = try await factory(language, vocabulary, onTranscript)
             } else {
                 session = try await AppleSpeechSession(
                     requestedLocale: Self.locale(for: language),
                     contextualVocabulary: vocabulary,
-                    onTranscript: { [weak self] text, isPartial in
-                        self?.setTranscript(text)
-                        let detector = self?.stateLock.withLock { self?.silenceDetector }
-                        detector?.observeTranscript(text)
-                        if isPartial { self?.markFirstPartialIfNeeded(text: text) }
-                    }
+                    onTranscript: onTranscript
                 )
             }
             guard let self, self.preparationGeneration == generation, !Task.isCancelled else {
@@ -293,7 +292,9 @@ final class AppleSpeechEngine: TranscriptionEngine {
         preparedSession = nil
         activeSession = session
 
-        let recordingID = UUID()
+        // Each prepared session is consumed once. Use its identity for both
+        // result callbacks and microphone callbacks throughout the recording.
+        let recordingID = preparationGeneration
         stateLock.withLock {
             currentRecordingID = recordingID
             transcript = ""
@@ -462,8 +463,10 @@ final class AppleSpeechEngine: TranscriptionEngine {
         let finalTranscript = await PerfTrace.measure("stt.finalize") {
             await session.finish()
         }
-        activeSession = nil
-        setTranscript(finalTranscript)
+        if activeSession === session {
+            activeSession = nil
+            stateLock.withLock { transcript = finalTranscript }
+        }
         logger.info("Apple Speech recording finished with \(finalTranscript.count, privacy: .public) characters")
         return finalTranscript
     }
@@ -473,19 +476,18 @@ final class AppleSpeechEngine: TranscriptionEngine {
         audioCaptureStartupCancellation = nil
         stopAudioCapture(outcome: "cancelled")
         let detectorToReset = stateLock.withLock { () -> AppleSpeechSilenceDetector? in
-            self.currentRecordingID = nil
-            let d = self.silenceDetector
-            self.silenceDetector = nil
-            return d
-        }
-        detectorToReset?.reset()
-        await activeSession?.cancel()
-        activeSession = nil
-        setTranscript("")
-        stateLock.withLock {
+            currentRecordingID = nil
+            transcript = ""
             firstPartialEmitted = false
             levelSampleBuffer.reset(keepingCapacity: false)
+            let detector = silenceDetector
+            silenceDetector = nil
+            return detector
         }
+        detectorToReset?.reset()
+        let session = activeSession
+        activeSession = nil
+        await session?.cancel()
     }
 
     func transcribeRecording(at url: URL) async throws -> String {
@@ -512,7 +514,6 @@ final class AppleSpeechEngine: TranscriptionEngine {
         preparedVocabulary = []
         isReady = false
         stateLock.withLock {
-            self.currentRecordingID = nil
             self.prewarmedVadManager = nil
         }
         preparation?.cancel()
@@ -577,23 +578,18 @@ final class AppleSpeechEngine: TranscriptionEngine {
         }
     }
 
-    private func setTranscript(_ text: String) {
-        stateLock.withLock {
+    private func acceptTranscript(_ text: String, isPartial: Bool, recordingID: UUID) {
+        let (detector, shouldEmitFirstPartial) = stateLock.withLock {
+            () -> (AppleSpeechSilenceDetector?, Bool) in
+            guard currentRecordingID == recordingID else { return (nil, false) }
             transcript = text
+            let shouldEmit = isPartial && !firstPartialEmitted
+                && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if shouldEmit { firstPartialEmitted = true }
+            return (silenceDetector, shouldEmit)
         }
-    }
-
-    /// Emits the one-shot `stt.firstPartial` event for live transcript text.
-    /// Only live callbacks emit: a final-only result (stop path) leaves the
-    /// event absent, which itself reports that no live partial appeared.
-    private func markFirstPartialIfNeeded(text: String) {
-        let shouldEmit = stateLock.withLock { () -> Bool in
-            guard !firstPartialEmitted,
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-            firstPartialEmitted = true
-            return true
-        }
-        if shouldEmit {
+        detector?.observeTranscript(text)
+        if shouldEmitFirstPartial {
             PerfTrace.event("stt.firstPartial")
         }
     }

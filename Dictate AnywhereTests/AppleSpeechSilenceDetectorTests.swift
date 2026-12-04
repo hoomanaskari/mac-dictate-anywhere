@@ -378,7 +378,7 @@ final class AppleSpeechSilenceDetectorTests: XCTestCase {
         let captureLock = NSLock()
 
         let engine = AppleSpeechEngine(
-            sessionFactory: { _, _ in
+            sessionFactory: { _, _, _ in
                 TestAppleSpeechSession()
             },
             audioCaptureFactory: { _, _, onSamples in
@@ -473,7 +473,7 @@ final class AppleSpeechSilenceDetectorTests: XCTestCase {
         let gateBRelease = DispatchSemaphore(value: 0)
 
         let engine = AppleSpeechEngine(
-            sessionFactory: { _, _ in
+            sessionFactory: { _, _, _ in
                 TestAppleSpeechSession()
             },
             audioCaptureFactory: { _, _, onSamples in
@@ -555,6 +555,55 @@ final class AppleSpeechSilenceDetectorTests: XCTestCase {
         XCTAssertEqual(bAutoStopCount, 1, "Recording B must still auto-stop on its own audio")
         XCTAssertTrue(detectorB?.debugIsTriggered ?? false)
 
+        await engine.cancel()
+    }
+
+    @MainActor
+    func testLateTranscriptFromCancelledRecordingCannotStopNextRecording() async throws {
+        try XCTSkipUnless(AppleSpeechEngine.isSupported, "Apple Speech is unavailable")
+
+        let settings = Settings.shared
+        let originalMode = settings.appleSpeechSilenceDetectionMode
+        settings.appleSpeechSilenceDetectionMode = .inbuilt
+        defer { settings.appleSpeechSilenceDetectionMode = originalMode }
+
+        var transcripts: [AppleSpeechEngine.TranscriptHandler] = []
+        let captureLock = NSLock()
+        var capture: (([Float]) -> Void)?
+        let engine = AppleSpeechEngine(
+            sessionFactory: { _, _, onTranscript in
+                transcripts.append(onTranscript)
+                return TestAppleSpeechSession()
+            },
+            audioCaptureFactory: { _, _, onSamples in
+                captureLock.withLock { capture = onSamples }
+                return MockAudioCaptureController()
+            }
+        )
+        let autoStop = expectation(description: "B auto-stops after its own speech")
+        engine.endOfUtteranceHandler = { autoStop.fulfill() }
+
+        try await engine.startRecording(deviceID: nil)
+        let transcriptA = try XCTUnwrap(transcripts.last)
+        await engine.cancel()
+
+        try await engine.startRecording(deviceID: nil)
+        let transcriptB = try XCTUnwrap(transcripts.last)
+        let captureB = try XCTUnwrap(captureLock.withLock { capture })
+        let detectorB = try XCTUnwrap(engine.currentSilenceDetectorForTesting)
+
+        transcriptA("late partial from A", true)
+        XCTAssertEqual(engine.currentTranscript, "")
+        XCTAssertFalse(detectorB.debugHasSpeechStarted)
+        captureB(makeSilenceSamples(count: 20_000))
+        XCTAssertFalse(detectorB.debugIsTriggered)
+
+        captureB(makeSpeechSamples(count: 5_000))
+        transcriptB("current partial from B", true)
+        XCTAssertEqual(engine.currentTranscript, "current partial from B")
+        captureB(makeSilenceSamples(count: 20_000))
+        XCTAssertTrue(detectorB.debugIsTriggered)
+        await fulfillment(of: [autoStop], timeout: 2)
         await engine.cancel()
     }
 
