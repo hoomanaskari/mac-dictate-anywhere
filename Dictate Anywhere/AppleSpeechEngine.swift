@@ -10,6 +10,7 @@ import Foundation
 import CoreAudio
 import CoreMedia
 import Speech
+import FluidAudio
 import os
 
 protocol AppleSpeechSessionProtocol: AnyObject, Sendable {
@@ -20,15 +21,27 @@ protocol AppleSpeechSessionProtocol: AnyObject, Sendable {
     func updateContextualVocabulary(_ terms: [String]) async throws
 }
 
+@Observable
 final class AppleSpeechEngine: TranscriptionEngine {
+    typealias TranscriptHandler = @Sendable (String, Bool) -> Void
     typealias SessionFactory = @MainActor @Sendable (
-        SupportedLanguage, [String]
+        SupportedLanguage, [String], _ onTranscript: @escaping TranscriptHandler
     ) async throws -> any AppleSpeechSessionProtocol
+    typealias AudioCaptureFactory = @Sendable (
+        _ deviceID: AudioDeviceID?,
+        _ usesExplicitMicrophoneSelection: Bool,
+        _ onSamples: @escaping ([Float]) -> Void
+    ) throws -> AudioCaptureController
 
     private let sessionFactory: SessionFactory?
+    private let audioCaptureFactory: AudioCaptureFactory?
 
-    init(sessionFactory: SessionFactory? = nil) {
+    init(
+        sessionFactory: SessionFactory? = nil,
+        audioCaptureFactory: AudioCaptureFactory? = nil
+    ) {
         self.sessionFactory = sessionFactory
+        self.audioCaptureFactory = audioCaptureFactory
     }
 
     static var isOperatingSystemSupported: Bool {
@@ -79,6 +92,27 @@ final class AppleSpeechEngine: TranscriptionEngine {
     }
     var audioSamples: [Float] {
         stateLock.withLock { levelSampleBuffer.samples }
+    }
+    var endOfUtteranceHandler: (() -> Void)?
+    private var silenceDetector: AppleSpeechSilenceDetector?
+    private var prewarmedVadManager: VadManager?
+    private var currentRecordingID: UUID?
+
+    private(set) var isSpeechDetectionDownloaded: Bool = BatchSpeechDetection.isDownloaded(at: BatchSpeechDetection.modelURL)
+    private(set) var isSpeechDetectionDownloading: Bool = false
+
+    func downloadSpeechDetection() async throws {
+        guard !isSpeechDetectionDownloading else { return }
+        isSpeechDetectionDownloading = true
+        defer { isSpeechDetectionDownloading = false }
+        _ = try await BatchSpeechDetection.download(
+            modelsDirectory: BatchSpeechDetection.modelURL.deletingLastPathComponent().deletingLastPathComponent()
+        )
+        isSpeechDetectionDownloaded = BatchSpeechDetection.isDownloaded(at: BatchSpeechDetection.modelURL)
+    }
+
+    func refreshSpeechDetectionDownloaded() {
+        isSpeechDetectionDownloaded = BatchSpeechDetection.isDownloaded(at: BatchSpeechDetection.modelURL)
     }
 
     private let stateLock = NSLock()
@@ -165,16 +199,16 @@ final class AppleSpeechEngine: TranscriptionEngine {
         let factory = sessionFactory
         let task = Task { @MainActor [weak self] in
             let session: any AppleSpeechSessionProtocol
+            let onTranscript: TranscriptHandler = { [weak self] text, isPartial in
+                self?.acceptTranscript(text, isPartial: isPartial, recordingID: generation)
+            }
             if let factory {
-                session = try await factory(language, vocabulary)
+                session = try await factory(language, vocabulary, onTranscript)
             } else {
                 session = try await AppleSpeechSession(
                     requestedLocale: Self.locale(for: language),
                     contextualVocabulary: vocabulary,
-                    onTranscript: { [weak self] text, isPartial in
-                        self?.setTranscript(text)
-                        if isPartial { self?.markFirstPartialIfNeeded(text: text) }
-                    }
+                    onTranscript: onTranscript
                 )
             }
             guard let self, self.preparationGeneration == generation, !Task.isCancelled else {
@@ -193,6 +227,26 @@ final class AppleSpeechEngine: TranscriptionEngine {
             if preparationGeneration == generation {
                 preparationTask = nil
                 preparationIdentity = nil
+            }
+            // Prewarm Silero VAD if selected and installed
+            if Settings.shared.appleSpeechSilenceDetectionMode == .sileroVAD,
+               isSpeechDetectionDownloaded {
+                do {
+                    if let vad = try await BatchSpeechDetection.loadCached(at: BatchSpeechDetection.modelURL) {
+                        _ = try? await vad.processStreamingChunk(
+                            [Float](repeating: 0, count: VadManager.chunkSize), state: .initial()
+                        )
+                        self.stateLock.withLock {
+                            self.prewarmedVadManager = vad
+                        }
+                    }
+                } catch {
+                    self.logger.warning("Could not prewarm Silero VAD: \(error.localizedDescription, privacy: .public)")
+                }
+            } else {
+                self.stateLock.withLock {
+                    self.prewarmedVadManager = nil
+                }
             }
         } catch {
             if preparationGeneration == generation {
@@ -238,7 +292,11 @@ final class AppleSpeechEngine: TranscriptionEngine {
         preparedSession = nil
         activeSession = session
 
+        // Each prepared session is consumed once. Use its identity for both
+        // result callbacks and microphone callbacks throughout the recording.
+        let recordingID = preparationGeneration
         stateLock.withLock {
+            currentRecordingID = recordingID
             transcript = ""
             firstPartialEmitted = false
             levelSampleBuffer.reset(keepingCapacity: true)
@@ -253,30 +311,95 @@ final class AppleSpeechEngine: TranscriptionEngine {
             if preparedVocabulary != appleContextualVocabulary() {
                 await updateSessionContextualVocabulary(sessionContextualVocabulary)
             }
+            let silenceMode = Settings.shared.appleSpeechSilenceDetectionMode
+            var preparedDetector: AppleSpeechSilenceDetector?
+            if silenceMode != .off {
+                let detector = AppleSpeechSilenceDetector(
+                    mode: silenceMode,
+                    onEndOfUtterance: { [weak self] in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            let isCurrent = self.stateLock.withLock { self.currentRecordingID == recordingID }
+                            guard isCurrent else { return }
+                            self.endOfUtteranceHandler?()
+                        }
+                    }
+                )
+                let cachedVad = stateLock.withLock { self.prewarmedVadManager }
+                #if DEBUG
+                if let silenceDetectorPreparationHook {
+                    await silenceDetectorPreparationHook()
+                }
+                #endif
+                await detector.prepare(cachedVad: cachedVad)
+                preparedDetector = detector
+            }
+
+            let installed = stateLock.withLock { () -> Bool in
+                guard self.currentRecordingID == recordingID else { return false }
+                self.silenceDetector = preparedDetector
+                return true
+            }
+            guard installed, audioCaptureStartupCancellation === startupCancellation else {
+                preparedDetector?.reset()
+                throw CancellationError()
+            }
+
             let controller = try await startAudioCaptureOffMainActor(
                 timeout: audioCaptureStartupTimeout,
                 queue: audioCaptureSetupQueue,
                 cancellation: startupCancellation
             ) { [self, session] in
-                try makeAudioCaptureController(
-                    deviceID: deviceID,
-                    usesExplicitMicrophoneSelection: usesExplicitMicrophoneSelection
-                ) { [weak self, weak session] samples in
-                    recoveryCapture?.append(samples)
+                let captureCallback: ([Float]) -> Void = { [weak self, weak session] samples in
                     guard let self, let session else { return }
-                    self.appendLevelSamples(samples)
+                    let (isCurrent, detector) = self.stateLock.withLock { () -> (Bool, AppleSpeechSilenceDetector?) in
+                        guard self.currentRecordingID == recordingID else { return (false, nil) }
+                        self.levelSampleBuffer.append(samples)
+                        return (true, self.silenceDetector)
+                    }
+                    guard isCurrent else { return }
+                    recoveryCapture?.append(samples)
+                    detector?.append(samples: samples)
                     session.append(samples: samples)
                 }
+                if let audioCaptureFactory {
+                    return try audioCaptureFactory(
+                        deviceID,
+                        usesExplicitMicrophoneSelection,
+                        captureCallback
+                    )
+                }
+                return try makeAudioCaptureController(
+                    deviceID: deviceID,
+                    usesExplicitMicrophoneSelection: usesExplicitMicrophoneSelection,
+                    onSamples: captureCallback
+                )
             }
             guard audioCaptureStartupCancellation === startupCancellation,
                   activeSession === session else {
                 controller.stop()
+                let detectorToReset = stateLock.withLock { () -> AppleSpeechSilenceDetector? in
+                    guard self.currentRecordingID == recordingID else { return nil }
+                    self.currentRecordingID = nil
+                    let d = self.silenceDetector
+                    self.silenceDetector = nil
+                    return d
+                }
+                detectorToReset?.reset()
                 throw CancellationError()
             }
             audioCaptureStartupCancellation = nil
             audioCaptureController = controller
             logger.info("Apple Speech recording started")
         } catch {
+            let detectorToReset = stateLock.withLock { () -> AppleSpeechSilenceDetector? in
+                guard self.currentRecordingID == recordingID else { return nil }
+                self.currentRecordingID = nil
+                let d = self.silenceDetector
+                self.silenceDetector = nil
+                return d
+            }
+            detectorToReset?.reset()
             if audioCaptureStartupCancellation === startupCancellation {
                 audioCaptureStartupCancellation = nil
             }
@@ -290,8 +413,25 @@ final class AppleSpeechEngine: TranscriptionEngine {
     }
 
     #if DEBUG
+    @ObservationIgnored
+    var silenceDetectorPreparationHook: (@Sendable () async -> Void)?
+    var currentSilenceDetectorForTesting: AppleSpeechSilenceDetector? {
+        stateLock.withLock { silenceDetector }
+    }
+
     func installAudioCaptureControllerForTesting(_ controller: AudioCaptureController) {
         audioCaptureController = controller
+    }
+
+    func installSilenceDetectorForTesting(_ detector: AppleSpeechSilenceDetector, recordingID: UUID = UUID()) {
+        stateLock.withLock {
+            self.currentRecordingID = recordingID
+            self.silenceDetector = detector
+        }
+    }
+
+    func isCurrentRecordingIDForTesting(_ id: UUID) -> Bool {
+        stateLock.withLock { currentRecordingID == id }
     }
     #endif
 
@@ -311,13 +451,22 @@ final class AppleSpeechEngine: TranscriptionEngine {
         let trace = PerfTrace.begin("stt.stopToFinal")
         defer { trace.end() }
         stopAudioCapture()
+        let detectorToReset = stateLock.withLock { () -> AppleSpeechSilenceDetector? in
+            self.currentRecordingID = nil
+            let d = self.silenceDetector
+            self.silenceDetector = nil
+            return d
+        }
+        detectorToReset?.reset()
 
         guard let session = activeSession else { return currentTranscript }
         let finalTranscript = await PerfTrace.measure("stt.finalize") {
             await session.finish()
         }
-        activeSession = nil
-        setTranscript(finalTranscript)
+        if activeSession === session {
+            activeSession = nil
+            stateLock.withLock { transcript = finalTranscript }
+        }
         logger.info("Apple Speech recording finished with \(finalTranscript.count, privacy: .public) characters")
         return finalTranscript
     }
@@ -326,13 +475,19 @@ final class AppleSpeechEngine: TranscriptionEngine {
         audioCaptureStartupCancellation?.cancel()
         audioCaptureStartupCancellation = nil
         stopAudioCapture(outcome: "cancelled")
-        await activeSession?.cancel()
-        activeSession = nil
-        setTranscript("")
-        stateLock.withLock {
+        let detectorToReset = stateLock.withLock { () -> AppleSpeechSilenceDetector? in
+            currentRecordingID = nil
+            transcript = ""
             firstPartialEmitted = false
             levelSampleBuffer.reset(keepingCapacity: false)
+            let detector = silenceDetector
+            silenceDetector = nil
+            return detector
         }
+        detectorToReset?.reset()
+        let session = activeSession
+        activeSession = nil
+        await session?.cancel()
     }
 
     func transcribeRecording(at url: URL) async throws -> String {
@@ -358,6 +513,9 @@ final class AppleSpeechEngine: TranscriptionEngine {
         preparedLanguage = nil
         preparedVocabulary = []
         isReady = false
+        stateLock.withLock {
+            self.prewarmedVadManager = nil
+        }
         preparation?.cancel()
         _ = try? await preparation?.value
         await session?.cancel()
@@ -420,23 +578,18 @@ final class AppleSpeechEngine: TranscriptionEngine {
         }
     }
 
-    private func setTranscript(_ text: String) {
-        stateLock.withLock {
+    private func acceptTranscript(_ text: String, isPartial: Bool, recordingID: UUID) {
+        let (detector, shouldEmitFirstPartial) = stateLock.withLock {
+            () -> (AppleSpeechSilenceDetector?, Bool) in
+            guard currentRecordingID == recordingID else { return (nil, false) }
             transcript = text
+            let shouldEmit = isPartial && !firstPartialEmitted
+                && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if shouldEmit { firstPartialEmitted = true }
+            return (silenceDetector, shouldEmit)
         }
-    }
-
-    /// Emits the one-shot `stt.firstPartial` event for live transcript text.
-    /// Only live callbacks emit: a final-only result (stop path) leaves the
-    /// event absent, which itself reports that no live partial appeared.
-    private func markFirstPartialIfNeeded(text: String) {
-        let shouldEmit = stateLock.withLock { () -> Bool in
-            guard !firstPartialEmitted,
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-            firstPartialEmitted = true
-            return true
-        }
-        if shouldEmit {
+        detector?.observeTranscript(text)
+        if shouldEmitFirstPartial {
             PerfTrace.event("stt.firstPartial")
         }
     }
