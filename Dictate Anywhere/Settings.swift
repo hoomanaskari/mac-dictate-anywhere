@@ -992,6 +992,8 @@ final class Settings {
         static let assemblyAIRegion = "assemblyAIRegion"
         static let assemblyAILanguage = "assemblyAILanguage"
         static let assemblyAIOutputMode = "assemblyAIOutputMode"
+        static let assemblyAIStreamingEnabled = "assemblyAIStreamingEnabled"
+        static let assemblyAIStreamingModel = "assemblyAIStreamingModel"
         static let assemblyAIInstruction = "assemblyAIInstruction"
         static let assemblyAIPromptOverrides = "assemblyAIPromptOverrides"
         static let isFillerWordRemovalEnabled = "isFillerWordRemovalEnabled"
@@ -1170,6 +1172,16 @@ final class Settings {
         didSet {
             UserDefaults.standard.set(assemblyAIOutputMode.rawValue, forKey: Keys.assemblyAIOutputMode)
         }
+    }
+
+    /// Stream to STT-3.7 over a WebSocket instead of the Dictation API.
+    /// On by default; one session covers recordings of any length.
+    var assemblyAIStreamingEnabled: Bool {
+        didSet { UserDefaults.standard.set(assemblyAIStreamingEnabled, forKey: Keys.assemblyAIStreamingEnabled) }
+    }
+
+    var assemblyAIStreamingModel: AssemblyAIStreamingModel {
+        didSet { UserDefaults.standard.set(assemblyAIStreamingModel.rawValue, forKey: Keys.assemblyAIStreamingModel) }
     }
 
     var assemblyAIInstruction: String {
@@ -1790,6 +1802,11 @@ final class Settings {
             AssemblyAIOutputMode(
                 rawValue: defaults.string(forKey: Keys.assemblyAIOutputMode) ?? ""
             ) ?? .polished
+        assemblyAIStreamingEnabled = defaults.object(forKey: Keys.assemblyAIStreamingEnabled) as? Bool ?? true
+        assemblyAIStreamingModel =
+            AssemblyAIStreamingModel(
+                rawValue: defaults.string(forKey: Keys.assemblyAIStreamingModel) ?? ""
+            ) ?? .realtimeAgent
         assemblyAIInstruction = defaults.string(forKey: Keys.assemblyAIInstruction) ?? ""
         let storedAssemblyAIPromptOverrides = defaults.data(forKey: Keys.assemblyAIPromptOverrides)
             .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]

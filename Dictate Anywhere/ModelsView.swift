@@ -346,10 +346,36 @@ struct ModelsView: View {
                 )
             }
             DSDivider()
-            DSInfoRow(label: "Price", value: "$0.62 per hour of audio")
+            DSInfoRow(
+                label: "Price",
+                value: settings.assemblyAIStreamingEnabled
+                    ? "\(settings.assemblyAIStreamingModel.hourlyPrice) per hour streamed"
+                    : "$0.62 per hour of audio"
+            )
         }
 
         DSSection(overline: "Dictation") {
+            DSStackedRow(
+                label: "Real-time streaming (STT-3.7)",
+                caption:
+                    "Streams audio to AssemblyAI while you speak, with no length limit. Polished mode cleans up the full transcript after you stop. If the stream drops, the recording is sent to the Dictation API instead.",
+                isOn: $settings.assemblyAIStreamingEnabled
+            )
+            if settings.assemblyAIStreamingEnabled {
+                DSDivider()
+                DSDetailRow(
+                    label: "Streaming model",
+                    caption: "Realtime Agent is the most accurate. Billed for the time the connection is open, from when you start dictating until the transcript is final."
+                ) {
+                    DSDropdown(
+                        selection: $settings.assemblyAIStreamingModel,
+                        options: AssemblyAIStreamingModel.allCases,
+                        title: \.displayName,
+                        accessibilityName: "AssemblyAI streaming model"
+                    )
+                }
+            }
+            DSDivider()
             DSDetailRow(
                 label: "Language",
                 caption:
@@ -365,8 +391,9 @@ struct ModelsView: View {
             DSDivider()
             DSDetailRow(
                 label: "Live preview",
-                caption:
-                    "Uses an installed Apple Speech language on-device when available. The final pasted transcript always comes from AssemblyAI."
+                caption: settings.assemblyAIStreamingEnabled
+                    ? "Shows AssemblyAI's streaming transcript as you speak."
+                    : "Uses an installed Apple Speech language on-device when available. The final pasted transcript always comes from AssemblyAI."
             ) {
                 Text("Automatic")
                     .font(DS.Fonts.ui(13.5))
@@ -377,7 +404,9 @@ struct ModelsView: View {
                 label: "Output",
                 caption: settings.assemblyAIOutputMode == .polished
                     ? "Removes filler, resolves clear self-corrections, and applies punctuation before pasting."
-                    : "Pastes the verbatim transcript; AssemblyAI still returns both versions."
+                    : settings.assemblyAIStreamingEnabled
+                        ? "Pastes the verbatim transcript."
+                        : "Pastes the verbatim transcript; AssemblyAI still returns both versions."
             ) {
                 DSDropdown(
                     selection: $settings.assemblyAIOutputMode,
@@ -441,8 +470,9 @@ struct ModelsView: View {
         }
 
         DSHint(
-            text:
-                "AssemblyAI transcribes long recordings in overlapping chunks of about 100 seconds while Apple Speech provides the live preview. Polished mode cleans the combined transcript through AssemblyAI after you stop. Audio and completed chunks stay on this Mac until success; failed sessions can be retried, copied, or exported from History."
+            text: settings.assemblyAIStreamingEnabled
+                ? "AssemblyAI streams audio while you record, so a long dictation stays in one session. Polished mode cleans the full transcript after you stop. You can retry, copy, or export failed sessions from History."
+                : "AssemblyAI receives audio while you record and switches to overlapping chunks at about 100 seconds. For long recordings, Polished mode cleans the combined transcript after you stop. You can retry, copy, or export failed sessions from History."
         )
     }
 
