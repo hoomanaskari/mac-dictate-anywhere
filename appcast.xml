@@ -6,6 +6,27 @@
         <description>Dictate Anywhere update feed.</description>
         <language>en</language>
         <item>
+            <title>2.12.24</title>
+            <pubDate>Fri, 04 Dec 2026 12:00:39 -0500</pubDate>
+            <link>https://github.com/hoomanaskari/mac-dictate-anywhere</link>
+            <sparkle:version>66</sparkle:version>
+            <sparkle:shortVersionString>2.12.24</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[## Dictate Anywhere 2.12.24
+
+- New installs use Apple Speech by default on Macs that support it. You can start without downloading Parakeet. macOS may still need to download speech assets for your language.
+- Apple Speech can now finish hands-free dictation when you pause. Under **Speech Model → Apple Speech → Stop hands-free dictation**, choose **Inbuilt (Audio & Activity)** or download **Silero VAD** for use in noisier environments. Auto-stop is off by default.
+]]></description>
+            <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.24/DictateAnywhere-2.12.24.zip" length="29308842" type="application/octet-stream" sparkle:edSignature="tUNaS+FPJnY3FQYCAU6W8QFPpRyrI2WrcNDsBYjn8xAb+5XD/6LkflLzwcazleoK6UPJkFswSvJJV2i7W8zpAg=="/>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.24/Dictate.Anywhere66-65.delta" sparkle:deltaFrom="65" length="1426502" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977840" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="zajNZaSPvLCIjavJN+rp8CNr26g96T2qZcuBt2qyIvTaYzpiOyg1ZpFRDqZ5VOplKD1iXyE3uq0Topasi8TnCg=="/>
+                <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.24/Dictate.Anywhere66-64.delta" sparkle:deltaFrom="64" length="1612402" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977840" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="HuC0bsVVXOuuFgRLHxCK5bDqg97yl3oo4kjyHO0DvykgUDvG6A0KtT2qSLPDD8Q6bHguj+jRnBiJuQ0330UIBA=="/>
+                <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.24/Dictate.Anywhere66-63.delta" sparkle:deltaFrom="63" length="1667010" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977840" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="vcTDrf+4/7FGIL8WpWUdy5hhiCXTWBGnVHvd09VgDcWjBJm4PNhleEO28VyxmX2yws+EZYyJtnB4x6C8bpMoCg=="/>
+                <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.24/Dictate.Anywhere66-62.delta" sparkle:deltaFrom="62" length="3581486" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977840" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="E5yx3eG8cQ8wJ8zLYSVEXsNioOkFN5biQnFxwvQzgm+HC8Fy0Zkhzkv3UjH1914LDmewRZwsUGsgYXbpob8LBA=="/>
+                <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.24/Dictate.Anywhere66-61.delta" sparkle:deltaFrom="61" length="3820786" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977840" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="2LKz8Rvk2oxpSHTKjAkQVILkq6hb0BVBQ7LMTj62pUsJQJhXMVgZb1ijbA5r1Xm81T2ywI04+fNq/5sG4UFoBQ=="/>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>2.12.23</title>
             <pubDate>Tue, 24 Nov 2026 09:34:31 -0500</pubDate>
             <link>https://github.com/hoomanaskari/mac-dictate-anywhere</link>
@@ -45,27 +66,6 @@
                 <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.22/Dictate.Anywhere64-61.delta" sparkle:deltaFrom="61" length="3609854" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977840" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="N7eKhIwa9rQD1i6bPR2fSSG14LtvGOFdw97+7TPjzKWc22t1l093XlnqQe/wz7ulxIokVAyLUqKfzEqgplkrAQ=="/>
                 <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.22/Dictate.Anywhere64-60.delta" sparkle:deltaFrom="60" length="3674154" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977840" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="rbTLEerk+pYHCz4fPxMPjnEQuk8oMums7hIbTLI8npU+pUGEhmYaczjV9eyq5lwK3KaHviWbTR5XCdjQvGPzCg=="/>
                 <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.22/Dictate.Anywhere64-59.delta" sparkle:deltaFrom="59" length="3692626" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977840" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="UnNX4VQwa8V+A+IQy8GrO/vWNtpNx5XWtZAfZD9RWHxpLniah/9UFNo84ezIfyp5h9AomGHeGtiuzpnWlXIbAg=="/>
-            </sparkle:deltas>
-        </item>
-        <item>
-            <title>2.12.21</title>
-            <pubDate>Mon, 16 Nov 2026 10:25:14 -0500</pubDate>
-            <link>https://github.com/hoomanaskari/mac-dictate-anywhere</link>
-            <sparkle:version>63</sparkle:version>
-            <sparkle:shortVersionString>2.12.21</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[## Dictate Anywhere 2.12.21
-
-- AssemblyAI prompt settings now match the selected output mode. Verbatim shows recognition context, and Polished also shows cleanup, destination, writing style, and field context.
-- Parakeet skips an extra audio pass when none of your custom vocabulary terms can correct the transcript. Thanks to @achembarpu for the improvement.
-]]></description>
-            <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.21/DictateAnywhere-2.12.21.zip" length="29131211" type="application/octet-stream" sparkle:edSignature="LnXb3D0bdqjBAIIyGzvPeju9yz4MrBnzv7xZ/yC7HSoffbGL64c+SyMnKZFxNKHaJ/kKRuhHVCPDm1FjP7gyAQ=="/>
-            <sparkle:deltas>
-                <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.21/Dictate.Anywhere63-62.delta" sparkle:deltaFrom="62" length="3195630" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977840" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="irEEd63whgh3HgxUdZfKd5+Xoms3dU/yY5mBmd0HUJy9eC1BJoY/tV6JRmwnvmtp7qkaIfTSyjlnU9fws6z3Cw=="/>
-                <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.21/Dictate.Anywhere63-61.delta" sparkle:deltaFrom="61" length="3561754" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977840" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="Kw/npV+ZkCqToG1b3wCY1qEFerBPL/1IsUNWbg3jKyLl0L0LAfw1vFllHHiz9OnP9UiYCl12N9yhJlmf91gKCA=="/>
-                <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.21/Dictate.Anywhere63-60.delta" sparkle:deltaFrom="60" length="3626622" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977840" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="r05h2I05Ha7VbmKw/Q9EbODMEa1tuZylc/xLjxictkmY0CjCTFivruo16VM7gBPDTPYZVtTTPQ7IaTAhOtMVCw=="/>
-                <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.21/Dictate.Anywhere63-59.delta" sparkle:deltaFrom="59" length="3652518" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977840" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="E2A2Wj4q3L/f/Vaj1NCx8i2Fm4WMzEw2V+PibFehOgobUlSrG/mFlc6C7rnu6pm0sVq/vM8uBQSbu7500cCIBg=="/>
-                <enclosure url="https://github.com/hoomanaskari/mac-dictate-anywhere/releases/download/v2.12.21/Dictate.Anywhere63-57.delta" sparkle:deltaFrom="57" length="3962730" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977840" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="n2SZK73b0dRnQN+rn8ZsgWiFS94HHr3V7ew662JwzWD3xWvNSqzcVbf2l2BmtHXgvkZTDW3XhbpGMqy0M2GwBQ=="/>
             </sparkle:deltas>
         </item>
     </channel>
