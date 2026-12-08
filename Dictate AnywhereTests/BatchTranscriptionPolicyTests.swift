@@ -59,14 +59,14 @@ final class BatchTranscriptionPolicyTests: XCTestCase {
         XCTAssertTrue(threshold.shouldSignal(totalSamples: 35))
     }
 
-    func testSustainedTDTPreviewsReduceWorkWithoutDelayingFirstText() {
+    func testSustainedBatchPreviewsReduceWorkWithoutDelayingFirstText() {
         for model in ParakeetModelChoice.allCases {
             XCTAssertTrue(BatchTranscriptionPolicy.shouldPreview(
                 totalSamples: 127_999, lastPreviewSamples: 111_999,
                 hasVisibleText: true, model: model), "Short recordings retain one-second feedback")
             XCTAssertEqual(BatchTranscriptionPolicy.shouldPreview(
                 totalSamples: 128_000, lastPreviewSamples: 112_000,
-                hasVisibleText: true, model: model), ![ParakeetModelChoice.englishOnly, .multilingual, .multilingualUltra, .compactEnglish].contains(model))
+                hasVisibleText: true, model: model), ![ParakeetModelChoice.englishOnly, .multilingual, .multilingualUltra, .compactEnglish, .cohereNano].contains(model))
             XCTAssertTrue(BatchTranscriptionPolicy.shouldPreview(
                 totalSamples: 144_000, lastPreviewSamples: 112_000,
                 hasVisibleText: true, model: model))

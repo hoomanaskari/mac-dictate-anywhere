@@ -12,6 +12,7 @@ actor BatchTranscriptionSession {
     private enum Backend {
         case parakeet(AsrManager, SlidingWindowAsrManager)
         case parakeetBatch(AsrManager)
+        case cohereNano(CohereNano, CohereAsrConfig.Language?)
         case senseVoice(SenseVoiceManager)
     }
 
@@ -69,6 +70,12 @@ actor BatchTranscriptionSession {
         BatchTranscriptionSession(backend: .senseVoice(manager), vad: vad, previewsEnabled: previewsEnabled)
     }
 
+    /// Create a recording-scoped session that uses a rolling Nano preview and a whole-recording final.
+    static func cohereNano(model: CohereNano, language: CohereAsrConfig.Language?,
+                           vad: VadManager?, previewsEnabled: Bool) -> BatchTranscriptionSession {
+        BatchTranscriptionSession(backend: .cohereNano(model, language), vad: vad, previewsEnabled: previewsEnabled)
+    }
+
     private func start() async throws {
         guard case .parakeet(_, let overlapping) = backend else { return }
         let updates = await overlapping.transcriptionUpdates
@@ -94,7 +101,7 @@ actor BatchTranscriptionSession {
         case .parakeet(_, let overlapping):
             await overlapping.streamAudio(try Self.pcmBuffer(newSamples))
             retainPreviewWindow()
-        case .parakeetBatch:
+        case .parakeetBatch, .cohereNano:
             retainPreviewWindow()
         case .senseVoice: break
         }
@@ -160,6 +167,9 @@ actor BatchTranscriptionSession {
             let skipped = samples.count - windowCount
             input = Array(samples.samples.suffix(windowCount))
             inputStartSample = startSample + skipped
+        case .cohereNano:
+            input = Array(samples.samples.suffix(CohereNano.shortSampleLimit))
+            inputStartSample = totalSamples - input.count
         case .senseVoice:
             input = Array(samples.samples.prefix(BatchTranscriptionPolicy.senseVoiceMaximumSamples))
             inputStartSample = startSample
@@ -180,6 +190,8 @@ actor BatchTranscriptionSession {
             var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
             let result = try await manager.transcribe(input, decoderState: &state, language: language)
             return previewTimeline.recordProvisionalPreview(result, startingAt: inputStartSample)
+        case .cohereNano(let model, let language):
+            return try await model.transcribe(input, language: language)
         case .senseVoice(let manager):
             let result = try await manager.transcribe(audio: input)
             return ParakeetEngine.joinChunkTranscripts(base: committedText, addition: result)
@@ -218,6 +230,8 @@ actor BatchTranscriptionSession {
                 await closeOverlap(overlapping)
                 throw error
             }
+        case .cohereNano(let model, let language):
+            return try await model.transcribe(recordedSamples, language: language)
         case .senseVoice(let manager):
             try await commitSenseVoiceSegments()
             if !samples.isEmpty {

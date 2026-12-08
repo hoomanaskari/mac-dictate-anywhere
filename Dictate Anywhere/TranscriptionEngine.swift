@@ -222,14 +222,14 @@ private extension ParakeetModelChoice {
         case .compactEnglish:
             return .tdtCtc110m
         case .parakeetEou320, .nemotron560, .nemotron1120, .nemotron2240,
-             .senseVoice, .nemotronMultilingual:
+             .senseVoice, .cohereNano, .nemotronMultilingual:
             return nil
         }
     }
 
     nonisolated var streamingModelVariant: StreamingModelVariant? {
         switch self {
-        case .multilingual, .multilingualUltra, .englishOnly, .compactEnglish, .senseVoice, .nemotronMultilingual:
+        case .multilingual, .multilingualUltra, .englishOnly, .compactEnglish, .senseVoice, .cohereNano, .nemotronMultilingual:
             return nil
         case .parakeetEou320:
             return .parakeetEou320ms
@@ -518,6 +518,7 @@ final class ParakeetEngine: TranscriptionEngine {
 
     private(set) var isReady: Bool = false
     var currentTranscript: String = ""
+    private(set) var lastTranscriptionError: String?
     var audioSamples: [Float] = []
     var endOfUtteranceHandler: (() -> Void)?
 
@@ -578,6 +579,9 @@ final class ParakeetEngine: TranscriptionEngine {
     }
     private var isTranscribing = false
     private var isRecordingActive = false
+    #if DEBUG || PIPELINE_BENCHMARK
+    var replayPCMForBenchmark = false
+    #endif
     /// One-shot guard for the `stt.firstPartial` trace event. Reset at every
     /// recording start so it fires exactly once per dictation session.
     private var firstPartialEmitted = false
@@ -745,6 +749,11 @@ final class ParakeetEngine: TranscriptionEngine {
             return SenseVoiceModels.modelsExist(at: dir, precision: Self.senseVoiceEncoderPrecision)
         }
 
+        if modelChoice == .cohereNano {
+            return CohereNano.isDownloaded(
+                at: fluidAudioModelCacheRoot().appendingPathComponent(modelChoice.modelDirectoryName))
+        }
+
         if modelChoice == .nemotronMultilingual {
             return nemotronMultilingualVariantIsComplete(
                 at: fluidAudioModelCacheRoot()
@@ -763,7 +772,7 @@ final class ParakeetEngine: TranscriptionEngine {
             requiredModels = ModelNames.NemotronStreaming.requiredModels
         case .multilingual, .multilingualUltra, .englishOnly, .compactEnglish:
             return false
-        case .senseVoice, .nemotronMultilingual:
+        case .senseVoice, .cohereNano, .nemotronMultilingual:
             // Handled above; unreachable here.
             return false
         }
@@ -842,6 +851,9 @@ final class ParakeetEngine: TranscriptionEngine {
         do {
             if modelChoice == .senseVoice {
                 try await asrCoordinator.initializeSenseVoice(download: true)
+                loadedModels = nil
+            } else if modelChoice == .cohereNano {
+                try await asrCoordinator.initializeCohereNano(download: true)
                 loadedModels = nil
             } else if modelChoice.usesTrueStreaming {
                 try await asrCoordinator.initializeStreaming(modelChoice: modelChoice)
@@ -987,9 +999,10 @@ final class ParakeetEngine: TranscriptionEngine {
             return
         }
 
-        if modelChoice == .senseVoice {
+        if modelChoice == .senseVoice || modelChoice == .cohereNano {
             do {
-                try await asrCoordinator.initializeSenseVoice()
+                if modelChoice == .cohereNano { try await asrCoordinator.initializeCohereNano() }
+                else { try await asrCoordinator.initializeSenseVoice() }
             } catch {
                 if ownsSelection(modelChoice, generation: generation) {
                     invalidateVocabularyReadiness()
@@ -1171,6 +1184,7 @@ final class ParakeetEngine: TranscriptionEngine {
     }
 
     func startRecording(deviceID: AudioDeviceID?) async throws {
+        lastTranscriptionError = nil
         // Validate before model loading or microphone startup. A saved language
         // can remain visible even when its old model choice was mislabeled.
         let expectedLanguage = Settings.shared.selectedLanguage
@@ -1222,7 +1236,8 @@ final class ParakeetEngine: TranscriptionEngine {
         guard ownsSelection(modelChoice, generation: generation) else { throw CancellationError() }
         try await asrCoordinator.resetSession(for: modelChoice, language: language,
                                               requiresWholeRecordingFinal: !vocabularyTerms.isEmpty,
-                                              previewsEnabled: previewsEnabled)
+                                              previewsEnabled: previewsEnabled,
+                                              cohereLanguage: CohereAsrConfig.Language(rawValue: Settings.shared.selectedLanguage.rawValue))
         let signalThreshold = try await asrCoordinator.audioProcessingSignalThreshold(for: modelChoice)
         guard ownsSelection(modelChoice, generation: generation) else { throw CancellationError() }
         recordingModelChoice = modelChoice
@@ -1270,6 +1285,11 @@ final class ParakeetEngine: TranscriptionEngine {
         // Start audio engine (async to avoid deadlock — the tap callback dispatches to main)
         logger.info("startRecording: dispatching to engineQueue for audio engine setup")
         let captureController: AudioCaptureController
+        #if DEBUG || PIPELINE_BENCHMARK
+        let suppressMicrophoneSamples = replayPCMForBenchmark
+        #else
+        let suppressMicrophoneSamples = false
+        #endif
         do {
             captureController = try await startAudioCaptureOffMainActor(
                 timeout: 5, queue: engineQueue, cancellation: startupCancellation,
@@ -1279,6 +1299,7 @@ final class ParakeetEngine: TranscriptionEngine {
                     deviceID: deviceID,
                     usesExplicitMicrophoneSelection: usesExplicitMicrophoneSelection
                 ) { [weak self] samples in
+                    guard !suppressMicrophoneSamples else { return }
                     recoveryCapture?.append(samples)
                     guard let self else { return }
                     self.appendCapturedSamples(samples, model: modelChoice, sessionID: audioSessionID)
@@ -1426,6 +1447,10 @@ final class ParakeetEngine: TranscriptionEngine {
             // Independently transcribing file chunks can split and lose words.
             return try await asrCoordinator.transcribeRecording(at: url, language: scriptLanguage(for: model))
         }
+        if model == .cohereNano {
+            let language = CohereAsrConfig.Language(rawValue: Settings.shared.selectedLanguage.rawValue)
+            return try await asrCoordinator.transcribeCohereRecording(at: url, language: language)
+        }
         if model == .nemotronMultilingual {
             try await asrCoordinator.prepareStreamingVocabulary(terms: activeVocabularyTerms)
         }
@@ -1525,6 +1550,13 @@ final class ParakeetEngine: TranscriptionEngine {
         containsSignificantAudio(samples)
     }
 
+    /// Deliver fixture PCM at the same boundary as converted microphone samples.
+    func appendReplaySamplesForBenchmark(_ samples: [Float]) {
+        guard replayPCMForBenchmark, isRecordingActive, let model = recordingModelChoice else { return }
+        recoveryCapture?.append(samples)
+        appendCapturedSamples(samples, model: model)
+    }
+
     func captureSamplesForTesting(_ samples: [Float], model: ParakeetModelChoice, vocabularyTerms: [String] = []) {
         sampleLock.withLock { retainsOriginalAudio = Self.needsOriginalAudio(model: model, vocabularyTerms: vocabularyTerms) }
         appendCapturedSamples(samples, model: model)
@@ -1617,10 +1649,21 @@ final class ParakeetEngine: TranscriptionEngine {
                 return BatchTranscriptionPolicy.finalTranscript(result.text, fallback: liveText)
             }
             let finalText = try await asrCoordinator.finishBatch(recordedSamples: recorded)
+            if recordingModelChoice == .cohereNano {
+                let text = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty, !liveText.isEmpty {
+                    lastTranscriptionError = "Nano returned no final transcript. You can recover the recording from History."
+                }
+                return text
+            }
             return BatchTranscriptionPolicy.finalTranscript(finalText, fallback: liveText)
         } catch {
             logger.error("Batch final transcription failed: \(error.localizedDescription, privacy: .public)")
             await asrCoordinator.cancelBatch()
+            if recordingModelChoice == .cohereNano {
+                if !(error is CancellationError) { lastTranscriptionError = error.localizedDescription }
+                return ""
+            }
             return liveText
         }
     }
@@ -1683,7 +1726,7 @@ final class ParakeetEngine: TranscriptionEngine {
     }
 
     nonisolated private static func needsOriginalAudio(model: ParakeetModelChoice, vocabularyTerms: [String]) -> Bool {
-        model.tdtModelVersion == .v2 || (model.tdtModelVersion != nil && !vocabularyTerms.isEmpty)
+        model == .cohereNano || model.tdtModelVersion == .v2 || (model.tdtModelVersion != nil && !vocabularyTerms.isEmpty)
     }
 
     private func appendCapturedSamples(_ samples: [Float], model: ParakeetModelChoice, sessionID: UUID? = nil) {
@@ -1815,6 +1858,7 @@ private actor AsrManagerCoordinator {
     private var streamingManager: (any StreamingAsrManager)?
     private var streamingModelChoice: ParakeetModelChoice?
     private var senseVoiceManager: SenseVoiceManager?
+    private var cohereNano: CohereNano?
     private var batchVad: VadManager?
     private var batchSession: BatchTranscriptionSession?
     private var multilingualManager: StreamingNemotronMultilingualAsrManager?
@@ -1841,7 +1885,7 @@ private actor AsrManagerCoordinator {
 
     func isInitialized() -> Bool {
         guard !lifecycleMutationInProgress else { return false }
-        return manager != nil || streamingManager != nil || senseVoiceManager != nil || multilingualManager != nil
+        return manager != nil || streamingManager != nil || senseVoiceManager != nil || multilingualManager != nil || cohereNano != nil
     }
 
     func isInitialized(for modelChoice: ParakeetModelChoice) -> Bool {
@@ -1853,6 +1897,8 @@ private actor AsrManagerCoordinator {
         switch modelChoice {
         case .senseVoice:
             return senseVoiceManager != nil
+        case .cohereNano:
+            return cohereNano != nil
         case .nemotronMultilingual:
             return multilingualManager != nil
         default:
@@ -1887,6 +1933,27 @@ private actor AsrManagerCoordinator {
             guard !modelChoice.usesTrueStreaming else { throw TranscriptionError.engineNotReady }
             return AudioProcessingSignalThreshold(thresholdSamples: BatchTranscriptionPolicy.batchProcessingSignalSamples)
         }
+    }
+
+    /// Prepare both encoder shapes before publishing Nano readiness.
+    func initializeCohereNano(download: Bool = false) async throws {
+        guard ParakeetModelChoice.cohereNano.isAvailableOnThisMac else { throw TranscriptionError.engineNotReady }
+        let trace = PerfTrace.begin("stt.modelLoad")
+        defer { trace.end() }
+        await waitForLifecycleMutation()
+        try Task.checkCancellation()
+        lifecycleMutationInProgress = true
+        defer { finishLifecycleMutation() }
+        await cleanupUnlocked()
+        let directory = fluidAudioModelCacheRoot().appendingPathComponent(ParakeetModelChoice.cohereNano.modelDirectoryName)
+        let model = try await CohereNano.load(from: directory, download: download)
+        let vad = try await loadSpeechDetection(download: download)
+        try await PerfTrace.measure("stt.modelWarmup") {
+            try await model.warmUp(audio: Self.warmupAudio)
+        }
+        try Task.checkCancellation()
+        batchVad = vad
+        cohereNano = model
     }
 
     func initializeSenseVoice(download: Bool = false) async throws {
@@ -1998,8 +2065,7 @@ private actor AsrManagerCoordinator {
             multilingualManager = streaming
             multilingualModelDirectory = variantDir
             streamingModelChoice = modelChoice
-        case .multilingual, .multilingualUltra, .englishOnly, .compactEnglish, .senseVoice:
-            // .senseVoice never reaches this switch (usesTrueStreaming is false, guarded above).
+        case .multilingual, .multilingualUltra, .englishOnly, .compactEnglish, .senseVoice, .cohereNano:
             throw TranscriptionError.engineNotReady
         }
 
@@ -2197,7 +2263,7 @@ private actor AsrManagerCoordinator {
     }
 
     func resetSession(for modelChoice: ParakeetModelChoice, language: Language?, requiresWholeRecordingFinal: Bool = false,
-                      previewsEnabled: Bool = true) async throws {
+                      previewsEnabled: Bool = true, cohereLanguage: CohereAsrConfig.Language? = nil) async throws {
         await waitForLifecycleMutation()
         try Task.checkCancellation()
         lifecycleMutationInProgress = true
@@ -2205,7 +2271,7 @@ private actor AsrManagerCoordinator {
         try await resetSessionUnlocked(
             for: modelChoice, language: language,
             requiresWholeRecordingFinal: requiresWholeRecordingFinal,
-            previewsEnabled: previewsEnabled
+            previewsEnabled: previewsEnabled, cohereLanguage: cohereLanguage
         )
     }
 
@@ -2213,12 +2279,17 @@ private actor AsrManagerCoordinator {
         for modelChoice: ParakeetModelChoice,
         language: Language?,
         requiresWholeRecordingFinal: Bool = false,
-        previewsEnabled: Bool = true
+        previewsEnabled: Bool = true,
+        cohereLanguage: CohereAsrConfig.Language? = nil
     ) async throws {
         guard isInitializedUnlocked(for: modelChoice) else { throw TranscriptionError.engineNotReady }
         if !modelChoice.usesTrueStreaming {
             await cancelBatch()
-            if modelChoice == .senseVoice {
+            if modelChoice == .cohereNano {
+                guard let cohereNano else { throw TranscriptionError.engineNotReady }
+                batchSession = BatchTranscriptionSession.cohereNano(
+                    model: cohereNano, language: cohereLanguage, vad: batchVad, previewsEnabled: previewsEnabled)
+            } else if modelChoice == .senseVoice {
                 guard let senseVoiceManager else { throw TranscriptionError.engineNotReady }
                 batchSession = BatchTranscriptionSession.senseVoice(manager: senseVoiceManager, vad: batchVad,
                                                                     previewsEnabled: previewsEnabled)
@@ -2294,6 +2365,18 @@ private actor AsrManagerCoordinator {
         let result = try await manager.transcribe(url, decoderState: &decoderState, language: language)
         try Task.checkCancellation()
         return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Replay saved PCM through the same Nano encoder selection as a live Stop.
+    func transcribeCohereRecording(at url: URL, language: CohereAsrConfig.Language?) async throws -> String {
+        guard let cohereNano else { throw TranscriptionError.engineNotReady }
+        let reader = try RecoveryAudioReader(url: url)
+        var audio: [Float] = []
+        while let block = try reader.nextSamples() {
+            try Task.checkCancellation()
+            audio.append(contentsOf: block)
+        }
+        return try await cohereNano.transcribe(audio, language: language).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func transcribeWithCustomVocabulary(_ samples: [Float], terms: [String], language: Language?) async throws -> ASRResult {
@@ -2381,7 +2464,7 @@ private actor AsrManagerCoordinator {
 
     private func cleanupUnlocked() async {
         let hadInitializedManager = manager != nil || streamingManager != nil
-            || senseVoiceManager != nil || multilingualManager != nil
+            || senseVoiceManager != nil || multilingualManager != nil || cohereNano != nil
         modelGeneration = UUID()
         let tdtTask = vocabularyPreparation?.task
         vocabularyPreparation = nil
@@ -2412,6 +2495,7 @@ private actor AsrManagerCoordinator {
         streamingManager = nil
         streamingModelChoice = nil
         senseVoiceManager = nil
+        cohereNano = nil
         batchVad = nil
         multilingualManager = nil
         pendingEndOfUtterance = false
