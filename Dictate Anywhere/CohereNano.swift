@@ -15,11 +15,20 @@ nonisolated struct CohereNano: Sendable {
     private static let weightPath = "weights/weight.bin"
     private static let encoderWeightHash = "6c7432dab450c7ada136c3b7efaceaac68cbddfba32c0cf664b07e79c8229475"
     private static let shortFolder = "short12-v1"
-    private static let modelFiles = [encoderName, decoderName].flatMap { model in
-        ["analytics/coremldata.bin", "coremldata.bin", "metadata.json", "model.mil", weightPath].map {
-            model + "/" + $0
-        }
-    } + ["vocab.json"]
+    /// Sizes at the pinned Hugging Face revision, including the compiled bundles.
+    private static let checkpointFiles = [
+        (encoderName + "/analytics/coremldata.bin", 243),
+        (encoderName + "/coremldata.bin", 540),
+        (encoderName + "/metadata.json", 2_869),
+        (encoderName + "/model.mil", 1_301_280),
+        (encoderName + "/" + weightPath, 359_977_728),
+        (decoderName + "/analytics/coremldata.bin", 243),
+        (decoderName + "/coremldata.bin", 1_127),
+        (decoderName + "/metadata.json", 8_727),
+        (decoderName + "/model.mil", 198_499),
+        (decoderName + "/" + weightPath, 167_981_120),
+        ("vocab.json", 322_131),
+    ]
 
     private let pipeline: CoherePipeline
     private let short: CoherePipeline.LoadedModels
@@ -32,7 +41,9 @@ nonisolated struct CohereNano: Sendable {
 
     /// The original checkpoint is installed before deriving the local short graph.
     static func isDownloaded(at directory: URL) -> Bool {
-        modelFiles.allSatisfy { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
+        checkpointFiles.allSatisfy { name, bytes in
+            sizeOfRegularFile(at: directory.appendingPathComponent(name)) == bytes
+        }
     }
 
     /// Load both encoders and their common checkpoint decoder.
@@ -58,16 +69,49 @@ nonisolated struct CohereNano: Sendable {
     /// Transcribe the full utterance. Retry long, unusually dense speech with
     /// shorter windows if the decoder reaches its token limit.
     func transcribe(_ audio: [Float], language: CohereAsrConfig.Language?) async throws -> String {
+        try Task.checkCancellation()
         guard !audio.isEmpty else { return "" }
-        let useShort = Self.usesShortEncoder(sampleCount: audio.count)
-        let models = useShort ? short : full
+        let models = Self.usesShortEncoder(sampleCount: audio.count) ? short : full
         let result = try await pipeline.transcribeLong(audio: audio, models: models, language: language)
         guard result.cappedWindows > 0 else { return result.text }
-        let retry = try await pipeline.transcribeLong(
-            audio: audio, models: full, language: language,
-            chunking: .pauseAligned(maxSeconds: 12, searchSeconds: 3))
-        guard retry.cappedWindows == 0 else { throw Failure.decoderLimit }
-        return retry.text
+
+        // FluidAudio honours a smaller pause chunk only above its input window.
+        if audio.count > Int(CohereAsrConfig.maxAudioSeconds) * BatchTranscriptionPolicy.sampleRate {
+            let retry = try await pipeline.transcribeLong(
+                audio: audio, models: full, language: language,
+                chunking: .pauseAligned(maxSeconds: 12, searchSeconds: 3))
+            if retry.cappedWindows == 0 { return retry.text }
+        }
+
+        // The SDK marks capped text as incomplete. Split the original audio
+        // and retry both parts, preserving their entire sample ranges.
+        guard let split = Self.retrySplit(in: audio) else { throw Failure.decoderLimit }
+        let first = try await transcribe(Array(audio[..<split]), language: language)
+        let second = try await transcribe(Array(audio[split...]), language: language)
+        return ParakeetEngine.joinChunkTranscripts(base: first, addition: second)
+    }
+
+    /// Find a quiet cut near the midpoint of a capped window.
+    static func retrySplit(in audio: [Float]) -> Int? {
+        let rate = BatchTranscriptionPolicy.sampleRate
+        let minimumHalf = rate
+        guard audio.count > 2 * minimumHalf else { return nil }
+
+        let middle = audio.count / 2
+        let search = min(rate / 2, middle - minimumHalf)
+        let radius = rate / 40
+        let centres = stride(from: middle - search, through: middle + search, by: rate / 100)
+        func energy(at centre: Int) -> Float {
+            audio[(centre - radius)..<(centre + radius)].reduce(0) { $0 + $1 * $1 }
+        }
+        let candidates = centres.map { (centre: $0, energy: energy(at: $0), displacement: abs($0 - middle)) }
+        return candidates.min { ($0.energy, $0.displacement) < ($1.energy, $1.displacement) }?.centre
+    }
+
+    private static func sizeOfRegularFile(at url: URL) -> Int? {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true else { return nil }
+        return values.fileSize
     }
 
     private static func installCheckpoint(at directory: URL) async throws {
@@ -75,12 +119,13 @@ nonisolated struct CohereNano: Sendable {
         let staging = directory.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
         try files.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: staging) }
-        for file in modelFiles {
+        for (file, bytes) in checkpointFiles {
             try Task.checkCancellation()
             let source = try ModelRegistry.resolveModel(repo.remotePath, "q8/" + file, revision: revision)
             let (temporary, response) = try await URLSession.shared.download(from: source)
             defer { try? files.removeItem(at: temporary) }
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure.download(file) }
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  sizeOfRegularFile(at: temporary) == bytes else { throw Failure.download(file) }
             let target = staging.appendingPathComponent(file)
             try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try files.moveItem(at: temporary, to: target)
@@ -96,7 +141,7 @@ nonisolated struct CohereNano: Sendable {
         let target = cache.appendingPathComponent(encoderName)
         let files = FileManager.default
         let shortFiles = [weightPath, "weights/short-window.bin", "coremldata.bin", "model.mil"]
-        if shortFiles.allSatisfy({ files.fileExists(atPath: target.appendingPathComponent($0).path) }) {
+        if shortFiles.allSatisfy({ (sizeOfRegularFile(at: target.appendingPathComponent($0)) ?? 0) > 0 }) {
             return cache
         }
         try verifyEncoderWeights(in: directory)

@@ -1237,7 +1237,7 @@ final class ParakeetEngine: TranscriptionEngine {
         try await asrCoordinator.resetSession(for: modelChoice, language: language,
                                               requiresWholeRecordingFinal: !vocabularyTerms.isEmpty,
                                               previewsEnabled: previewsEnabled,
-                                              cohereLanguage: CohereAsrConfig.Language(rawValue: Settings.shared.selectedLanguage.rawValue))
+                                              cohereLanguage: CohereAsrConfig.Language(rawValue: expectedLanguage.rawValue))
         let signalThreshold = try await asrCoordinator.audioProcessingSignalThreshold(for: modelChoice)
         guard ownsSelection(modelChoice, generation: generation) else { throw CancellationError() }
         recordingModelChoice = modelChoice

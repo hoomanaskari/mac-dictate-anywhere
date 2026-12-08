@@ -10,6 +10,21 @@ final class CohereNanoTests: XCTestCase {
         XCTAssertFalse(CohereNano.usesShortEncoder(sampleCount: boundary + 1))
     }
 
+    func testCappedWindowRetryCutsAtQuietAudioNearTheMiddle() throws {
+        let rate = BatchTranscriptionPolicy.sampleRate
+        let midpoint = 8 * rate
+        let quietPoint = midpoint - rate / 4
+        let radius = rate / 40
+        var audio = [Float](repeating: 0.125, count: 16 * rate)
+        audio.replaceSubrange((quietPoint - radius)..<(quietPoint + radius),
+                              with: repeatElement(Float(0), count: radius * 2))
+
+        let cut = try XCTUnwrap(CohereNano.retrySplit(in: audio))
+        XCTAssertEqual(cut, quietPoint)
+        XCTAssertEqual(Array(audio[..<cut]) + Array(audio[cut...]), audio)
+        XCTAssertNil(CohereNano.retrySplit(in: Array(audio.prefix(2 * rate))))
+    }
+
     func testNanoUsesTheOptionalLocalCatalog() {
         let model = ParakeetModelChoice.cohereNano
         XCTAssertTrue(ParakeetModelChoice.compatibleCatalogChoices(for: .dutch, hasNeuralEngine: true).contains(model))
@@ -40,6 +55,19 @@ final class CohereNanoTests: XCTestCase {
         defer { try? files.removeItem(at: temporary) }
         for item in ["cohere_encoder.mlmodelc", "cohere_decoder_cache_external_v3.mlmodelc", "vocab.json"] {
             try files.copyItem(at: installed.appendingPathComponent(item), to: temporary.appendingPathComponent(item))
+        }
+        let vocabulary = temporary.appendingPathComponent("vocab.json")
+        let bytes = try Data(contentsOf: vocabulary)
+        try Data(bytes.dropLast()).write(to: vocabulary)
+        XCTAssertFalse(CohereNano.isDownloaded(at: temporary), "A truncated checkpoint must stay downloadable")
+        try bytes.write(to: vocabulary)
+        XCTAssertTrue(CohereNano.isDownloaded(at: temporary))
+
+        let cachedShort = temporary.appendingPathComponent("short12-v1/cohere_encoder.mlmodelc")
+        for path in ["weights/weight.bin", "weights/short-window.bin", "coremldata.bin", "model.mil"] {
+            let item = cachedShort.appendingPathComponent(path)
+            try files.createDirectory(at: item.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: item)
         }
         let nano = try await CohereNano.load(from: temporary, download: false)
         let original = try await CoherePipeline.loadModels(

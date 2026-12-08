@@ -13,6 +13,16 @@ final class NanoLiveLatencyTests: XCTestCase {
         guard let shortPath = config["NANO_LIVE_SHORT_AUDIO"], let longPath = config["NANO_LIVE_LONG_AUDIO"] else {
             throw XCTSkip("Set NANO_LIVE_SHORT_AUDIO and NANO_LIVE_LONG_AUDIO for the live benchmark.")
         }
+        let short = URL(fileURLWithPath: shortPath)
+        let long = URL(fileURLWithPath: longPath)
+        let shortCount = try AVAudioFile(forReading: short).length
+        let longCount = try AVAudioFile(forReading: long).length
+        guard shortCount > 0, shortCount <= Int64(CohereNano.shortSampleLimit),
+              longCount > Int64(CohereNano.shortSampleLimit),
+              let repetitions = Int(config["NANO_LIVE_REPETITIONS"] ?? "3"), repetitions > 0 else {
+            XCTFail("Provide one short and one long 16 kHz fixture and a positive repetition count.")
+            return
+        }
         let permissions = Permissions()
         await permissions.refresh()
         try XCTSkipUnless(permissions.micGranted, "The benchmark app needs microphone access.")
@@ -61,10 +71,7 @@ final class NanoLiveLatencyTests: XCTestCase {
         let editor = try await NSWorkspace.shared.open([document], withApplicationAt: textEditURL, configuration: .init())
 
         let state = AppState(permissions: permissions)
-        let short = URL(fileURLWithPath: shortPath)
-        let long = URL(fileURLWithPath: longPath)
         state.parakeetEngine.replayPCMForBenchmark = true
-        let repetitions = Int(config["NANO_LIVE_REPETITIONS"] ?? "3") ?? 3
 
         for repetition in 0..<repetitions {
             let order: [ParakeetModelChoice] = repetition % 2 == 0 ? [.multilingual, .cohereNano] : [.cohereNano, .multilingual]
