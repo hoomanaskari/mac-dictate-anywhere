@@ -35,6 +35,9 @@ final class CohereNanoTests: XCTestCase {
     }
 
     func testShortEncoderAssetsArePackaged() {
+        for resource in ["NanoShortDecoder", "NanoShortPrefill"] {
+            XCTAssertNotNil(Bundle.main.url(forResource: resource, withExtension: "spec"))
+        }
         for suffix in ["spec", "bin", "manifest"] {
             XCTAssertNotNil(Bundle.main.url(forResource: "NanoShortEncoder", withExtension: suffix))
         }
@@ -78,6 +81,14 @@ final class CohereNanoTests: XCTestCase {
         let long = try converter.resampleAudioFile(path: longPath)
         XCTAssertLessThanOrEqual(short.count, CohereNano.shortSampleLimit)
         XCTAssertGreaterThan(long.count, CohereNano.shortSampleLimit)
+        let shortModels = try await CoherePipeline.loadModels(encoderDir: temporary.appendingPathComponent("short12-v1"),
+            decoderDir: temporary, vocabDir: temporary, model: .transcribe2Nano)
+        let stockShort = try await pipeline.transcribeLong(audio: short, models: shortModels, language: .english)
+        let optimized = try XCTUnwrap(nano.optimizedShortTranscript(short, language: .english))
+        XCTAssertEqual(optimized.tokenIDs, stockShort.tokenIds)
+        XCTAssertEqual(Data(optimized.text.utf8), Data(stockShort.text.utf8))
+        XCTAssertEqual(optimized.capped, stockShort.cappedWindows != 0)
+        XCTAssertNil(try nano.optimizedShortTranscript(long, language: .english))
         for audio in [short, long] {
             let actual = try await nano.transcribe(audio, language: .english)
             let expected = try await pipeline.transcribeLong(audio: audio, models: original, language: .english)

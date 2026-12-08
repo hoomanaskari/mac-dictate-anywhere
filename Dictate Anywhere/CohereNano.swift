@@ -15,6 +15,7 @@ nonisolated struct CohereNano: Sendable {
     private static let weightPath = "weights/weight.bin"
     private static let encoderWeightHash = "6c7432dab450c7ada136c3b7efaceaac68cbddfba32c0cf664b07e79c8229475"
     private static let shortFolder = "short12-v1"
+    private static let decoderWeightHash = "466109cd7329c4c821a9dcd6fe100280aa07a64c7f2882a40788243d6403417f"
     /// Sizes at the pinned Hugging Face revision, including the compiled bundles.
     private static let checkpointFiles = [
         (encoderName + "/analytics/coremldata.bin", 243),
@@ -33,6 +34,7 @@ nonisolated struct CohereNano: Sendable {
     private let pipeline: CoherePipeline
     private let short: CoherePipeline.LoadedModels
     private let full: CoherePipeline.LoadedModels
+    private let shortDecoder: NanoShortDecoder?
 
     /// Maps a capture length to the appropriate encoder without cropping speech.
     static func usesShortEncoder(sampleCount: Int) -> Bool {
@@ -46,7 +48,7 @@ nonisolated struct CohereNano: Sendable {
         }
     }
 
-    /// Load both encoders and their common checkpoint decoder.
+    /// Load the checkpoint and prepare the optional short decoder graphs.
     static func load(from directory: URL, download: Bool) async throws -> CohereNano {
         if download, !isDownloaded(at: directory) {
             try await installCheckpoint(at: directory)
@@ -56,11 +58,16 @@ nonisolated struct CohereNano: Sendable {
             encoderDir: directory, decoderDir: directory, vocabDir: directory, model: .transcribe2Nano)
         let short = try await CoherePipeline.loadModels(
             encoderDir: shortDirectory, decoderDir: directory, vocabDir: directory, model: .transcribe2Nano)
-        return CohereNano(pipeline: CoherePipeline(), short: short, full: full)
+        // The downloaded checkpoint still works if Core ML rejects a derived graph.
+        let decoder = try? await loadShortDecoder(from: directory)
+        try Task.checkCancellation()
+        return CohereNano(pipeline: CoherePipeline(), short: short, full: full, shortDecoder: decoder)
     }
 
     /// Warm both graph shapes before recording begins.
     func warmUp(audio: [Float]) async throws {
+        _ = try? optimizedShortTranscript(audio, language: .english)
+        try Task.checkCancellation()
         for models in [short, full] {
             _ = try await pipeline.transcribe(audio: audio, models: models)
         }
@@ -71,7 +78,12 @@ nonisolated struct CohereNano: Sendable {
     func transcribe(_ audio: [Float], language: CohereAsrConfig.Language?) async throws -> String {
         try Task.checkCancellation()
         guard !audio.isEmpty else { return "" }
-        let models = Self.usesShortEncoder(sampleCount: audio.count) ? short : full
+        let isShort = Self.usesShortEncoder(sampleCount: audio.count)
+        if isShort, let fast = try? optimizedShortTranscript(audio, language: language), !fast.capped {
+            return fast.text
+        }
+        try Task.checkCancellation()
+        let models = isShort ? short : full
         let result = try await pipeline.transcribeLong(audio: audio, models: models, language: language)
         guard result.cappedWindows > 0 else { return result.text }
 
@@ -89,6 +101,11 @@ nonisolated struct CohereNano: Sendable {
         let first = try await transcribe(Array(audio[..<split]), language: language)
         let second = try await transcribe(Array(audio[split...]), language: language)
         return ParakeetEngine.joinChunkTranscripts(base: first, addition: second)
+    }
+
+    func optimizedShortTranscript(_ audio: [Float], language: CohereAsrConfig.Language?) throws -> NanoShortDecoder.Output? {
+        guard Self.usesShortEncoder(sampleCount: audio.count), !audio.isEmpty else { return nil }
+        return try shortDecoder?.transcribe(audio, models: short, language: language)
     }
 
     /// Find a quiet cut near the midpoint of a capped window.
@@ -130,7 +147,10 @@ nonisolated struct CohereNano: Sendable {
             try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try files.moveItem(at: temporary, to: target)
         }
-        try verifyEncoderWeights(in: staging)
+        guard try digest(of: staging.appendingPathComponent(encoderName).appendingPathComponent(weightPath)) == encoderWeightHash,
+              try digest(of: staging.appendingPathComponent(decoderName).appendingPathComponent(weightPath)) == decoderWeightHash else {
+            throw Failure.incompatibleWeights
+        }
         try Task.checkCancellation()
         if files.fileExists(atPath: directory.path) { try files.removeItem(at: directory) }
         try files.moveItem(at: staging, to: directory)
@@ -138,49 +158,73 @@ nonisolated struct CohereNano: Sendable {
 
     private static func prepareShortEncoder(in directory: URL) async throws -> URL {
         let cache = directory.appendingPathComponent(shortFolder)
-        let target = cache.appendingPathComponent(encoderName)
-        let files = FileManager.default
-        let shortFiles = [weightPath, "weights/short-window.bin", "coremldata.bin", "model.mil"]
-        if shortFiles.allSatisfy({ (sizeOfRegularFile(at: target.appendingPathComponent($0)) ?? 0) > 0 }) {
-            return cache
-        }
-        try verifyEncoderWeights(in: directory)
+        _ = try await prepareGraph(resource: "NanoShortEncoder", filename: encoderName, in: cache,
+            weights: directory.appendingPathComponent(encoderName).appendingPathComponent(weightPath),
+            weightHash: encoderWeightHash, hasEncoderConstants: true)
+        return cache
+    }
 
-        let temporary = directory.appendingPathComponent(UUID().uuidString)
-        let package = temporary.appendingPathComponent("encoder.mlpackage")
+    private static func loadShortDecoder(from directory: URL) async throws -> NanoShortDecoder {
+        let cache = directory.appendingPathComponent("decoder150-prefill6-v1")
+        let source = directory.appendingPathComponent(decoderName).appendingPathComponent(weightPath)
+        let decoder = try await prepareGraph(resource: "NanoShortDecoder", filename: decoderName,
+            in: cache, weights: source, weightHash: decoderWeightHash)
+        let prefill = try await prepareGraph(resource: "NanoShortPrefill", filename: "nano_prompt_prefill.mlmodelc",
+            in: cache, weights: source, weightHash: decoderWeightHash)
+        let config = MLModelConfiguration()
+        config.computeUnits = CoherePipeline.defaultDecoderComputeUnits
+        let decoderModel = try await MLModel.load(contentsOf: decoder, configuration: config)
+        let prefillModel = try await MLModel.load(contentsOf: prefill, configuration: config)
+        return NanoShortDecoder(prefill: prefillModel, decoder: decoderModel)
+    }
+
+    private static func prepareGraph(resource: String, filename: String, in cache: URL,
+                                     weights source: URL, weightHash: String,
+                                     hasEncoderConstants: Bool = false) async throws -> URL {
+        let target = cache.appendingPathComponent(filename)
+        let files = FileManager.default
+        var required = [weightPath, "coremldata.bin", "model.mil"]
+        if hasEncoderConstants { required.append("weights/short-window.bin") }
+        if required.allSatisfy({ (sizeOfRegularFile(at: target.appendingPathComponent($0)) ?? 0) > 0 }) {
+            return target
+        }
+        guard try digest(of: source) == weightHash else { throw Failure.incompatibleWeights }
+        let temporary = cache.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        let package = temporary.appendingPathComponent("graph.mlpackage")
         let data = package.appendingPathComponent("Data/com.apple.CoreML")
         let weights = data.appendingPathComponent("weights")
         defer { try? files.removeItem(at: temporary) }
         try files.createDirectory(at: weights, withIntermediateDirectories: true)
-        for (resource, destination) in [
-            ("manifest", package.appendingPathComponent("Manifest.json")),
-            ("spec", data.appendingPathComponent("model.mlmodel")),
-            ("bin", weights.appendingPathComponent("short-window.bin")),
-        ] {
-            guard let url = Bundle.main.url(forResource: "NanoShortEncoder", withExtension: resource) else {
+        // All three packages use the same manifest and the pinned checkpoint weight blob.
+        guard let manifest = Bundle.main.url(forResource: "NanoShortEncoder", withExtension: "manifest"),
+              let spec = Bundle.main.url(forResource: resource, withExtension: "spec") else {
+            throw Failure.missingResource
+        }
+        try files.copyItem(at: manifest, to: package.appendingPathComponent("Manifest.json"))
+        try files.copyItem(at: spec, to: data.appendingPathComponent("model.mlmodel"))
+        if hasEncoderConstants {
+            guard let constants = Bundle.main.url(forResource: resource, withExtension: "bin") else {
                 throw Failure.missingResource
             }
-            try files.copyItem(at: url, to: destination)
+            try files.copyItem(at: constants, to: weights.appendingPathComponent("short-window.bin"))
         }
-        let source = directory.appendingPathComponent(encoderName).appendingPathComponent(weightPath)
         try linkOrCopy(source, to: weights.appendingPathComponent("weight.bin"))
 
         let compiled = try await MLModel.compileModel(at: package)
         defer { try? files.removeItem(at: compiled) }
         try Task.checkCancellation()
-        let stagedModel = temporary.appendingPathComponent(encoderName)
-        try files.moveItem(at: compiled, to: stagedModel)
-        // The compiler copies this unmodified blob. Link it to the downloaded
-        // encoder to keep the second graph from doubling installed weights.
-        let compiledWeights = stagedModel.appendingPathComponent(weightPath)
-        if try digest(of: compiledWeights) == encoderWeightHash {
+        let staged = temporary.appendingPathComponent(filename)
+        try files.moveItem(at: compiled, to: staged)
+        let compiledWeights = staged.appendingPathComponent(weightPath)
+        // Keep one on-disk blob whenever compilation preserves its bytes.
+        if try digest(of: compiledWeights) == weightHash {
             try files.removeItem(at: compiledWeights)
             try linkOrCopy(source, to: compiledWeights)
         }
         try files.createDirectory(at: cache, withIntermediateDirectories: true)
         if files.fileExists(atPath: target.path) { try files.removeItem(at: target) }
-        try files.moveItem(at: stagedModel, to: target)
-        return cache
+        try files.moveItem(at: staged, to: target)
+        return target
     }
 
     private static func linkOrCopy(_ source: URL, to destination: URL) throws {
@@ -190,11 +234,6 @@ nonisolated struct CohereNano: Sendable {
         } catch {
             try files.copyItem(at: source, to: destination)
         }
-    }
-
-    private static func verifyEncoderWeights(in directory: URL) throws {
-        let blob = directory.appendingPathComponent(encoderName).appendingPathComponent(weightPath)
-        guard try digest(of: blob) == encoderWeightHash else { throw Failure.incompatibleWeights }
     }
 
     private static func digest(of url: URL) throws -> String {
@@ -216,8 +255,8 @@ nonisolated struct CohereNano: Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .missingResource: return "The bundled Nano short encoder is missing."
-            case .incompatibleWeights: return "Nano encoder weights are incompatible. Delete and download the model again."
+            case .missingResource: return "A bundled Nano model graph is missing."
+            case .incompatibleWeights: return "Nano checkpoint weights are incompatible. Delete and download the model again."
             case .download(let file): return "Could not download Nano model file \(file)."
             case .decoderLimit: return "Nano could not transcribe the whole recording."
             }
