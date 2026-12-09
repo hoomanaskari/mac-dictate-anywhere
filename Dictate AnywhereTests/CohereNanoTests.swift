@@ -89,11 +89,31 @@ final class CohereNanoTests: XCTestCase {
         XCTAssertEqual(Data(optimized.text.utf8), Data(stockShort.text.utf8))
         XCTAssertEqual(optimized.capped, stockShort.cappedWindows != 0)
         XCTAssertNil(try nano.optimizedShortTranscript(long, language: .english))
-        for audio in [short, long] {
+        let fixtures = [short, long]
+        var expectedTranscripts: [Data] = []
+        for audio in fixtures {
             let actual = try await nano.transcribe(audio, language: .english)
             let expected = try await pipeline.transcribeLong(audio: audio, models: original, language: .english)
             XCTAssertFalse(actual.isEmpty)
-            XCTAssertEqual(actual, expected.text)
+            XCTAssertEqual(Data(actual.utf8), Data(expected.text.utf8))
+            expectedTranscripts.append(Data(expected.text.utf8))
+        }
+
+        // All required cache files are nonempty, but Core ML cannot load this
+        // encoder. The stock checkpoint is still intact.
+        try files.removeItem(at: cachedShort)
+        for path in ["weights/weight.bin", "weights/short-window.bin", "coremldata.bin", "model.mil"] {
+            let item = cachedShort.appendingPathComponent(path)
+            try files.createDirectory(at: item.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([0]).write(to: item)
+        }
+        let fallback = try await CohereNano.load(from: temporary, download: false)
+        XCTAssertNil(try fallback.optimizedShortTranscript(short, language: .english))
+        XCTAssertFalse(files.fileExists(atPath: cachedShort.path))
+        try await fallback.warmUp(audio: short)
+        for (audio, expected) in zip(fixtures, expectedTranscripts) {
+            let actual = try await fallback.transcribe(audio, language: .english)
+            XCTAssertEqual(Data(actual.utf8), expected)
         }
     }
 

@@ -32,7 +32,7 @@ nonisolated struct CohereNano: Sendable {
     ]
 
     private let pipeline: CoherePipeline
-    private let short: CoherePipeline.LoadedModels
+    private let short: CoherePipeline.LoadedModels?
     private let full: CoherePipeline.LoadedModels
     private let shortDecoder: NanoShortDecoder?
 
@@ -53,23 +53,49 @@ nonisolated struct CohereNano: Sendable {
         if download, !isDownloaded(at: directory) {
             try await installCheckpoint(at: directory)
         }
-        let shortDirectory = try await prepareShortEncoder(in: directory)
         let full = try await CoherePipeline.loadModels(
             encoderDir: directory, decoderDir: directory, vocabDir: directory, model: .transcribe2Nano)
-        let short = try await CoherePipeline.loadModels(
-            encoderDir: shortDirectory, decoderDir: directory, vocabDir: directory, model: .transcribe2Nano)
-        // The downloaded checkpoint still works if Core ML rejects a derived graph.
-        let decoder = try? await loadShortDecoder(from: directory)
+        let short = try await optionalGraph {
+            let shortDirectory = try await prepareShortEncoder(in: directory)
+            do {
+                return try await CoherePipeline.loadModels(
+                    encoderDir: shortDirectory, decoderDir: directory, vocabDir: directory, model: .transcribe2Nano)
+            } catch {
+                if error is CancellationError { throw error }
+                try Task.checkCancellation()
+                // Recover immediately with the stock model. A later load can
+                // regenerate the rejected cache from the pinned weights.
+                try? FileManager.default.removeItem(at: shortDirectory)
+                throw error
+            }
+        }
+        let decoder = if short != nil {
+            try await optionalGraph { try await loadShortDecoder(from: directory) }
+        } else {
+            nil as NanoShortDecoder?
+        }
         try Task.checkCancellation()
         return CohereNano(pipeline: CoherePipeline(), short: short, full: full, shortDecoder: decoder)
     }
 
     /// Warm both graph shapes before recording begins.
     func warmUp(audio: [Float]) async throws {
-        _ = try? optimizedShortTranscript(audio, language: .english)
-        try Task.checkCancellation()
-        for models in [short, full] {
-            _ = try await pipeline.transcribe(audio: audio, models: models)
+        _ = try await pipeline.transcribe(audio: audio, models: full)
+        if let short {
+            _ = try await Self.optionalGraph { try optimizedShortTranscript(audio, language: .english) }
+            _ = try await Self.optionalGraph { try await pipeline.transcribe(audio: audio, models: short) }
+        }
+    }
+
+    private static func optionalGraph<Value>(_ load: () async throws -> Value?) async throws -> Value? {
+        do {
+            try Task.checkCancellation()
+            return try await load()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            return nil
         }
     }
 
@@ -79,12 +105,23 @@ nonisolated struct CohereNano: Sendable {
         try Task.checkCancellation()
         guard !audio.isEmpty else { return "" }
         let isShort = Self.usesShortEncoder(sampleCount: audio.count)
-        if isShort, let fast = try? optimizedShortTranscript(audio, language: language), !fast.capped {
+        if isShort,
+           let fast = try await Self.optionalGraph({ try optimizedShortTranscript(audio, language: language) }),
+           !fast.capped {
             return fast.text
         }
         try Task.checkCancellation()
-        let models = isShort ? short : full
-        let result = try await pipeline.transcribeLong(audio: audio, models: models, language: language)
+        let shortResult = if isShort, let short {
+            try await Self.optionalGraph { try await pipeline.transcribeLong(audio: audio, models: short, language: language) }
+        } else {
+            nil as CoherePipeline.TranscriptionResult?
+        }
+        let result: CoherePipeline.TranscriptionResult
+        if let shortResult {
+            result = shortResult
+        } else {
+            result = try await pipeline.transcribeLong(audio: audio, models: full, language: language)
+        }
         guard result.cappedWindows > 0 else { return result.text }
 
         // FluidAudio honours a smaller pause chunk only above its input window.
@@ -104,7 +141,7 @@ nonisolated struct CohereNano: Sendable {
     }
 
     func optimizedShortTranscript(_ audio: [Float], language: CohereAsrConfig.Language?) throws -> NanoShortDecoder.Output? {
-        guard Self.usesShortEncoder(sampleCount: audio.count), !audio.isEmpty else { return nil }
+        guard let short, Self.usesShortEncoder(sampleCount: audio.count), !audio.isEmpty else { return nil }
         return try shortDecoder?.transcribe(audio, models: short, language: language)
     }
 

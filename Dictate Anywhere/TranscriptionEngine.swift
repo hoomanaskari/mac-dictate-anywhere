@@ -1344,6 +1344,14 @@ final class ParakeetEngine: TranscriptionEngine {
     }
 
     #if DEBUG
+    func installNanoRecordingForTesting(_ session: BatchTranscriptionSession, samples: [Float]) async {
+        await asrCoordinator.installBatchSessionForTesting(session)
+        isRecordingActive = true
+        recordingModelChoice = .cohereNano
+        captureSamplesForTesting(samples, model: .cohereNano)
+        recoveryCapture?.append(samples)
+    }
+
     func installAudioCaptureControllerForTesting(_ controller: AudioCaptureController) {
         audioCaptureController = controller
     }
@@ -1651,8 +1659,9 @@ final class ParakeetEngine: TranscriptionEngine {
             let finalText = try await asrCoordinator.finishBatch(recordedSamples: recorded)
             if recordingModelChoice == .cohereNano {
                 let text = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if text.isEmpty, !liveText.isEmpty {
-                    lastTranscriptionError = "Nano returned no final transcript. You can recover the recording from History."
+                try Task.checkCancellation()
+                if text.isEmpty {
+                    lastTranscriptionError = "Nano returned no transcript for the detected speech."
                 }
                 return text
             }
@@ -1885,8 +1894,15 @@ private actor AsrManagerCoordinator {
 
     func isInitialized() -> Bool {
         guard !lifecycleMutationInProgress else { return false }
-        return manager != nil || streamingManager != nil || senseVoiceManager != nil || multilingualManager != nil || cohereNano != nil
+        return batchSession != nil || manager != nil || streamingManager != nil || senseVoiceManager != nil
+            || multilingualManager != nil || cohereNano != nil
     }
+
+    #if DEBUG
+    func installBatchSessionForTesting(_ session: BatchTranscriptionSession) {
+        batchSession = session
+    }
+    #endif
 
     func isInitialized(for modelChoice: ParakeetModelChoice) -> Bool {
         guard !lifecycleMutationInProgress else { return false }
@@ -2287,8 +2303,9 @@ private actor AsrManagerCoordinator {
             await cancelBatch()
             if modelChoice == .cohereNano {
                 guard let cohereNano else { throw TranscriptionError.engineNotReady }
-                batchSession = BatchTranscriptionSession.cohereNano(
-                    model: cohereNano, language: cohereLanguage, vad: batchVad, previewsEnabled: previewsEnabled)
+                batchSession = BatchTranscriptionSession.cohereNano(vad: batchVad, previewsEnabled: previewsEnabled) { audio in
+                    try await cohereNano.transcribe(audio, language: cohereLanguage)
+                }
             } else if modelChoice == .senseVoice {
                 guard let senseVoiceManager else { throw TranscriptionError.engineNotReady }
                 batchSession = BatchTranscriptionSession.senseVoice(manager: senseVoiceManager, vad: batchVad,

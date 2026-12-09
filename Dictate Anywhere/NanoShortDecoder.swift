@@ -75,7 +75,7 @@ nonisolated struct NanoShortDecoder: Sendable {
         let positionID = try MLMultiArray(shape: [1, 1], dataType: .int32)
         let mask = try Self.mask(rows: 1, columns: slots)
         Self.unmask(mask, row: 0, end: count)
-        let maskData = mask.dataPointer.assumingMemoryBound(to: Float16.self)
+        let maskData = mask.dataPointer.assumingMemoryBound(to: UInt16.self)
         var inputs = encoded
         inputs["input_id"] = inputID
         inputs["position_id"] = positionID
@@ -110,8 +110,8 @@ nonisolated struct NanoShortDecoder: Sendable {
             throw Failure.unexpectedModelOutput
         }
         let context = try MLMultiArray(shape: [1, NSNumber(value: contextFrames), NSNumber(value: hiddenSize)], dataType: .float16)
-        let source = hidden.dataPointer.assumingMemoryBound(to: Float16.self)
-        let destination = context.dataPointer.assumingMemoryBound(to: Float16.self)
+        let source = hidden.dataPointer.assumingMemoryBound(to: UInt16.self)
+        let destination = context.dataPointer.assumingMemoryBound(to: UInt16.self)
         let sourceRow = hidden.strides[1].intValue
         let sourceColumn = hidden.strides[2].intValue
         let targetRow = context.strides[1].intValue
@@ -127,12 +127,15 @@ nonisolated struct NanoShortDecoder: Sendable {
 
     private static func mask(rows: Int, columns: Int) throws -> MLMultiArray {
         let mask = try MLMultiArray(shape: [1, 1, NSNumber(value: rows), NSNumber(value: columns)], dataType: .float16)
-        mask.dataPointer.assumingMemoryBound(to: Float16.self).initialize(repeating: -10_000, count: mask.count)
+        // The graph uses binary16 masks. Store the bit pattern directly so
+        // the Intel slice can compile without native Swift Float16 support.
+        let masked: UInt16 = 0xf0e2 // -10,000 in IEEE 754 binary16.
+        mask.dataPointer.assumingMemoryBound(to: UInt16.self).update(repeating: masked, count: mask.count)
         return mask
     }
 
     private static func unmask(_ mask: MLMultiArray, row: Int, end: Int) {
-        let ptr = mask.dataPointer.assumingMemoryBound(to: Float16.self)
+        let ptr = mask.dataPointer.assumingMemoryBound(to: UInt16.self)
         let offset = row * mask.strides[2].intValue
         let stride = mask.strides[3].intValue
         for column in 0..<end { ptr[offset + column * stride] = 0 }

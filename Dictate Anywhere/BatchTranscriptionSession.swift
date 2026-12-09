@@ -12,7 +12,7 @@ actor BatchTranscriptionSession {
     private enum Backend {
         case parakeet(AsrManager, SlidingWindowAsrManager)
         case parakeetBatch(AsrManager)
-        case cohereNano(CohereNano, CohereAsrConfig.Language?)
+        case cohereNano(@Sendable ([Float]) async throws -> String)
         case senseVoice(SenseVoiceManager)
     }
 
@@ -71,9 +71,9 @@ actor BatchTranscriptionSession {
     }
 
     /// Create a recording-scoped session that uses a rolling Nano preview and a whole-recording final.
-    static func cohereNano(model: CohereNano, language: CohereAsrConfig.Language?,
-                           vad: VadManager?, previewsEnabled: Bool) -> BatchTranscriptionSession {
-        BatchTranscriptionSession(backend: .cohereNano(model, language), vad: vad, previewsEnabled: previewsEnabled)
+    static func cohereNano(vad: VadManager?, previewsEnabled: Bool,
+                           transcribe: @escaping @Sendable ([Float]) async throws -> String) -> BatchTranscriptionSession {
+        BatchTranscriptionSession(backend: .cohereNano(transcribe), vad: vad, previewsEnabled: previewsEnabled)
     }
 
     private func start() async throws {
@@ -190,8 +190,8 @@ actor BatchTranscriptionSession {
             var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
             let result = try await manager.transcribe(input, decoderState: &state, language: language)
             return previewTimeline.recordProvisionalPreview(result, startingAt: inputStartSample)
-        case .cohereNano(let model, let language):
-            return try await model.transcribe(input, language: language)
+        case .cohereNano(let transcribe):
+            return try await transcribe(input)
         case .senseVoice(let manager):
             let result = try await manager.transcribe(audio: input)
             return ParakeetEngine.joinChunkTranscripts(base: committedText, addition: result)
@@ -230,8 +230,8 @@ actor BatchTranscriptionSession {
                 await closeOverlap(overlapping)
                 throw error
             }
-        case .cohereNano(let model, let language):
-            return try await model.transcribe(recordedSamples, language: language)
+        case .cohereNano(let transcribe):
+            return try await transcribe(recordedSamples)
         case .senseVoice(let manager):
             try await commitSenseVoiceSegments()
             if !samples.isEmpty {
