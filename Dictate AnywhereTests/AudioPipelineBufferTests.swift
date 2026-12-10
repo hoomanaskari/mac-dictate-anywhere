@@ -11,18 +11,18 @@ final class AudioPipelineBufferTests: XCTestCase {
             let counts = engine.capturedSampleCountsForTesting
             XCTAssertEqual(counts.total, 960_000, model.rawValue)
             XCTAssertEqual(counts.pending, counts.total, "All audio still reaches recognition")
-            XCTAssertEqual(counts.retained, model == .englishOnly ? counts.total : 0,
-                "Only v2 needs original audio without vocabulary")
+            XCTAssertEqual(counts.retained, [.englishOnly, .cohereNano].contains(model) ? counts.total : 0,
+                "Only the whole-recording decoders need original audio without vocabulary")
         }
     }
 
-    func testVocabularyKeepsOriginalAudioOnlyForSupportedBatchModels() {
+    func testVocabularySettingsDoNotChangeEachModelsOriginalAudioRequirement() {
         let block = [Float](repeating: 0.125, count: 16_000)
         for model in ParakeetModelChoice.allCases {
             let engine = ParakeetEngine()
             for _ in 0..<60 { engine.captureSamplesForTesting(block, model: model, vocabularyTerms: ["Zephyr"]) }
             XCTAssertEqual(engine.capturedSampleCountsForTesting.retained,
-                           [.multilingual, .multilingualUltra, .englishOnly, .compactEnglish].contains(model) ? 960_000 : 0,
+                           [.multilingual, .multilingualUltra, .englishOnly, .compactEnglish, .cohereNano].contains(model) ? 960_000 : 0,
                            model.rawValue)
         }
     }

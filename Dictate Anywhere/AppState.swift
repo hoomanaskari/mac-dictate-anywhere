@@ -2246,8 +2246,11 @@ final class AppState {
         // Continuing explicitly opts into retaining this existing session,
         // even if preservation has since been disabled for new dictations.
         preserveSessionOnCancellation = settings.preserveCancelledSessions || continuingEntryID != nil
-        if preserveSessionOnCancellation || engine === assemblyAIEngine
-        {
+        // Cancellation is optional. Failed recognition needs a recovery
+        // source even when the user chose to discard manual cancellations.
+        let needsFailureRecovery = engine === assemblyAIEngine
+            || (engine is ParakeetEngine && settings.parakeetModelChoice == .cohereNano)
+        if preserveSessionOnCancellation || needsFailureRecovery {
             do { recoveryCapture = try recoveryStore.beginCapture() } catch {
                 recoveryStore.errorMessage =
                     "Audio recovery is unavailable for this recording: \(error.localizedDescription)"

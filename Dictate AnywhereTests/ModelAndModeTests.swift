@@ -60,14 +60,11 @@ final class ModelAndModeTests: XCTestCase {
             Hardware.canUseAppleNeuralEngine)
     }
 
-    /// Nemotron multilingual ships only an ANE-targeted int8 encoder
-    /// ("Apple Silicon only" per FluidAudio), so it is the one model with no
-    /// non-ANE code path. Everything else must stay available on Intel.
-    func testOnlyNemotronMultilingualRequiresAppleNeuralEngine() {
+    func testNanoAndMultilingualNemotronRequireAppleNeuralEngine() {
         for choice in ParakeetModelChoice.allCases {
             XCTAssertEqual(
                 choice.requiresAppleNeuralEngine,
-                choice == .nemotronMultilingual,
+                [.nemotronMultilingual, .cohereNano].contains(choice),
                 "\(choice) has the wrong Neural Engine requirement")
         }
     }
@@ -116,11 +113,11 @@ final class ModelAndModeTests: XCTestCase {
 
     // MARK: - Intel behavior (simulated — CI runs on Apple Silicon)
 
-    func testIntelPickerHidesNemotronMultilingualAndKeepsEverythingElse() {
+    func testIntelPickerHidesModelsThatRequireTheNeuralEngine() {
         let intel = ParakeetModelChoice.availableCases(hasNeuralEngine: false)
         XCTAssertFalse(intel.contains(.nemotronMultilingual), "Nemotron multilingual cannot run on Intel")
-        XCTAssertEqual(intel, ParakeetModelChoice.allCases.filter { $0 != .nemotronMultilingual },
-                       "only the ANE-only model should be withheld on Intel")
+        XCTAssertFalse(intel.contains(.cohereNano), "Nano requires the Neural Engine")
+        XCTAssertEqual(intel, ParakeetModelChoice.allCases.filter { !$0.requiresAppleNeuralEngine })
     }
 
     func testAppleSiliconPickerOffersEveryModel() {

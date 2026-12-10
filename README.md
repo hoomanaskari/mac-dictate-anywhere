@@ -30,6 +30,7 @@ A native macOS app for voice dictation anywhere. Press and hold Fn (or a custom 
 - **Continue Cancelled Sessions** - Cancelled dictations are saved locally for 24 hours by default. Continue in History restores your words using the selected speech model and language, then restarts the microphone. Stop to insert one combined dictation into the original app, or copy it if that app is unavailable. Recover text saves words to History without recording or pasting.
 - **Local-First Speech Recognition** - FluidAudio and Apple Speech run on-device; AssemblyAI is available as an explicit cloud option
 - **Language-aware Model Choices** - Choose by language, download size, accuracy or live preview. Parakeet v3/Ultra cover 25 European languages including Maltese; SenseVoice offers Mandarin with English, and multilingual Nemotron adds Norwegian on Apple Silicon.
+- **Cohere Transcribe 2 Nano** - An optional on-device model on Apple silicon. Choose it in Speech Model settings. The checkpoint supports 14 languages, and the app offers 10 Nano language presets. Short recordings use a 12-second encoder and a decoder tuned for that window. Longer recordings use a 35-second encoder with chunking.
 - **Hands-Free Mode** - Tap to start, tap again to stop
 - **Live Preview** - See your transcription with an animated waveform. Batch Parakeet previews target one-second updates, then two-second updates after eight seconds of audio; initial text can appear earlier. Native streaming models keep their own cadence, and Stop uses the authoritative final decode.
 - **Filler Word Removal** - Automatically removes "um", "uh", and other filler words
@@ -42,6 +43,8 @@ A native macOS app for voice dictation anywhere. Press and hold Fn (or a custom 
 - **Optional Transcript Cleanup** - Post-process the final transcript with S1-mini by Superwhisper, Apple Intelligence, Ollama, or OpenRouter for punctuation, grammar, formatting, and wording cleanup
 - **Safe Fallbacks** - If AI cleanup fails or returns unusable output, the original local transcript is pasted instead
 - **Menu Bar App** - Runs quietly in your menu bar
+
+The optional Nano model uses [Cohere’s Apache-2.0 weights](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) and the [FluidInference Core ML export](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml). Dictate Anywhere bundles short-window encoder and decoder graphs. The short decoder processes the six prompt tokens together before generating text. These graphs reuse the weights from the same download. [Encoder generation script](scripts/generate-nano-short-encoder.py) · [Decoder generation script](scripts/generate-nano-short-decoder.py)
 
 Startup preparation resolves the selected speech language and model before loading. Independent speech and cleanup engines prepare together; vocabulary preparation waits for speech weights. Disabling automatic preparation keeps lazy first-use loading available. Remote preparation shares brief metadata/preload results, and explicit Prepare or Refresh actions check current state.
 

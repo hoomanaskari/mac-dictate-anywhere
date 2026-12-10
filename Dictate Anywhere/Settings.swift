@@ -262,6 +262,7 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
     case nemotron1120 = "nemotron1120"
     case nemotron2240 = "nemotron2240"
     case senseVoice = "senseVoice"
+    case cohereNano = "cohereNano"
     case nemotronMultilingual = "nemotronMultilingual"
 
     nonisolated var displayName: String {
@@ -273,6 +274,7 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
         case .parakeetEou320: return "Parakeet EOU 120M"
         case .nemotron560, .nemotron1120, .nemotron2240: return "Nemotron EN 0.6B"
         case .senseVoice: return "SenseVoice Small"
+        case .cohereNano: return "Cohere Transcribe 2 Nano"
         case .nemotronMultilingual: return "Nemotron 3.5 0.6B"
         }
     }
@@ -293,6 +295,8 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
             return "A larger English streaming alternative. The performance preset balances preview delay and processing throughput."
         case .senseVoice:
             return "Mandarin dictation with mixed English and native punctuation. Chinese output uses Simplified characters."
+        case .cohereNano:
+            return "Local multilingual dictation with a faster encoder for recordings up to 12 seconds."
         case .nemotronMultilingual:
             return "Live multilingual preview on Apple Silicon. Language coverage and accuracy vary; SenseVoice is recommended for Mandarin final accuracy."
         }
@@ -312,7 +316,7 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
 
     nonisolated static let catalogChoices: [ParakeetModelChoice] = [
         .multilingual, .englishOnly, .compactEnglish, .parakeetEou320,
-        .senseVoice, .nemotronMultilingual, .multilingualUltra, .nemotron560,
+        .senseVoice, .cohereNano, .nemotronMultilingual, .multilingualUltra, .nemotron560,
     ]
 
     nonisolated static func compatibleCatalogChoices(
@@ -365,6 +369,7 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
         case .nemotron560, .nemotron1120, .nemotron2240:
             return "NVIDIA Nemotron Speech Streaming EN 0.6B"
         case .senseVoice: return "FunAudioLLM SenseVoiceSmall"
+        case .cohereNano: return displayName
         case .nemotronMultilingual: return "NVIDIA Nemotron 3.5 ASR Streaming 0.6B"
         }
     }
@@ -378,6 +383,7 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
         case .parakeetEou320: return "Live English + auto-stop"
         case .nemotron560, .nemotron1120, .nemotron2240: return "English streaming alternative"
         case .senseVoice: return "Mandarin + English"
+        case .cohereNano: return "Multilingual accuracy"
         case .nemotronMultilingual: return "Multilingual live preview"
         }
     }
@@ -409,6 +415,8 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
                 .ukrainian, .russian, .latvian, .lithuanian, .estonian,
                 .hungarian, .finnish, .greek, .chinese]
         case .senseVoice: return [.english, .chinese]
+        case .cohereNano:
+            return [.english, .german, .dutch, .spanish, .french, .italian, .portuguese, .polish, .greek, .chinese]
         case .englishOnly, .compactEnglish, .parakeetEou320,
              .nemotron560, .nemotron1120, .nemotron2240: return [.english]
         }
@@ -449,6 +457,8 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
             return "nemotron-streaming/2240ms"
         case .senseVoice:
             return "sensevoice-small"
+        case .cohereNano:
+            return CohereNano.cacheDirectoryName
         case .nemotronMultilingual:
             return "nemotron-multilingual/multilingual/1120ms"
         }
@@ -456,7 +466,7 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
 
     nonisolated var isEnglishOnly: Bool {
         switch self {
-        case .multilingual, .multilingualUltra, .senseVoice, .nemotronMultilingual:
+        case .multilingual, .multilingualUltra, .senseVoice, .cohereNano, .nemotronMultilingual:
             return false
         case .englishOnly, .compactEnglish, .parakeetEou320, .nemotron560, .nemotron1120, .nemotron2240:
             return true
@@ -465,7 +475,7 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
 
     nonisolated var usesTrueStreaming: Bool {
         switch self {
-        case .multilingual, .multilingualUltra, .englishOnly, .compactEnglish, .senseVoice:
+        case .multilingual, .multilingualUltra, .englishOnly, .compactEnglish, .senseVoice, .cohereNano:
             return false
         case .parakeetEou320, .nemotron560, .nemotron1120, .nemotron2240, .nemotronMultilingual:
             return true
@@ -477,7 +487,7 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
         case .parakeetEou320:
             return true
         case .multilingual, .multilingualUltra, .englishOnly, .compactEnglish, .nemotron560, .nemotron1120, .nemotron2240,
-             .senseVoice, .nemotronMultilingual:
+             .senseVoice, .cohereNano, .nemotronMultilingual:
             return false
         }
     }
@@ -486,6 +496,7 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
         switch self {
         case .multilingual, .multilingualUltra: return "25 European languages"
         case .senseVoice: return "Mandarin + English (automatic detection)"
+        case .cohereNano: return "10 languages"
         case .nemotronMultilingual: return "26 language presets; coverage varies"
         case .englishOnly, .compactEnglish, .parakeetEou320,
              .nemotron560, .nemotron1120, .nemotron2240: return "English only"
@@ -509,6 +520,8 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
             return Hardware.canUseAppleNeuralEngine ? "~225 MB" : "~900 MB"
         case .nemotronMultilingual:
             return "~650 MB"
+        case .cohereNano:
+            return "~505 MB"
         }
     }
 
@@ -520,6 +533,8 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
             return "Uses the expected language as a hint when the export supports it. Some language presets have limited coverage."
         case .senseVoice:
             return "Automatically recognizes Mandarin and English, including mixed speech. Chinese output uses Simplified characters."
+        case .cohereNano:
+            return "Uses the language selected here for recognition."
         case .englishOnly, .compactEnglish, .parakeetEou320,
              .nemotron560, .nemotron1120, .nemotron2240:
             return "This model transcribes English. Choose another model for other languages."
@@ -534,7 +549,7 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
     /// language handling is fixed (picker hidden, `fixedLanguageLabel` shown).
     nonisolated var selectableLanguages: [SupportedLanguage]? {
         switch self {
-        case .multilingual, .multilingualUltra, .nemotronMultilingual:
+        case .multilingual, .multilingualUltra, .cohereNano, .nemotronMultilingual:
             return transcriptionLanguages
         case .senseVoice, .englishOnly, .compactEnglish, .parakeetEou320,
              .nemotron560, .nemotron1120, .nemotron2240:
@@ -549,7 +564,7 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
         case .englishOnly, .compactEnglish, .parakeetEou320,
              .nemotron560, .nemotron1120, .nemotron2240:
             return "English"
-        case .multilingual, .multilingualUltra, .nemotronMultilingual:
+        case .multilingual, .multilingualUltra, .cohereNano, .nemotronMultilingual:
             return nil
         }
     }
@@ -563,7 +578,7 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
     nonisolated var supportsFluidAudioVocabulary: Bool {
         switch self {
         case .multilingual, .multilingualUltra, .englishOnly, .compactEnglish, .nemotronMultilingual: return true
-        case .senseVoice, .parakeetEou320, .nemotron560, .nemotron1120, .nemotron2240: return false
+        case .senseVoice, .cohereNano, .parakeetEou320, .nemotron560, .nemotron1120, .nemotron2240: return false
         }
     }
 
@@ -576,13 +591,14 @@ enum ParakeetModelChoice: String, CaseIterable, Codable {
     /// false rather than let a user pick a model that can only fail after a
     /// ~650 MB download.
     ///
+    /// Nano uses the verified INT8 Neural Engine checkpoint.
     /// SenseVoice is deliberately not listed here: its fp16/int8 encoders are
     /// ANE-only, but FluidAudio also ships an fp32 encoder that runs on any
     /// compute unit, which `ParakeetEngine.senseVoiceEncoderPrecision` selects
     /// on non-ANE hardware.
     nonisolated var requiresAppleNeuralEngine: Bool {
         switch self {
-        case .nemotronMultilingual:
+        case .nemotronMultilingual, .cohereNano:
             return true
         case .multilingual, .multilingualUltra, .englishOnly, .compactEnglish, .parakeetEou320,
              .nemotron560, .nemotron1120, .nemotron2240, .senseVoice:

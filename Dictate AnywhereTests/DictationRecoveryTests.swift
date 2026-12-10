@@ -174,6 +174,56 @@ final class DictationRecoveryTests: XCTestCase {
         app.assemblyAIEngine.recoveryCapture = nil
     }
 
+    #if DEBUG
+    func testNanoPreservesSpeechOnlyWhenFinalDecodeIsEmptyWithPreviewsDisabled() async throws {
+        let settings = Settings.shared
+        let previous = (settings.preserveCancelledSessions, settings.showTextPreview, settings.soundEffectsEnabled,
+                        settings.parakeetModelChoice, settings.transcriptPostProcessingMode)
+        defer {
+            settings.preserveCancelledSessions = previous.0
+            settings.showTextPreview = previous.1
+            settings.soundEffectsEnabled = previous.2
+            settings.parakeetModelChoice = previous.3
+            settings.transcriptPostProcessingMode = previous.4
+        }
+        settings.preserveCancelledSessions = false
+        settings.showTextPreview = false
+        settings.soundEffectsEnabled = false
+        settings.parakeetModelChoice = .cohereNano
+
+        for hasSpeech in [false, true] {
+            let samples = (0..<8_000).map { hasSpeech ? Float(sin(Double($0) * 0.1) * 0.1) : 0 }
+            let engine = ParakeetEngine()
+            let session = BatchTranscriptionSession.cohereNano(vad: nil, previewsEnabled: settings.showTextPreview) { input in
+                XCTAssertTrue(hasSpeech, "Silence must exit before final decoding")
+                XCTAssertEqual(input, samples)
+                return " "
+            }
+            let app = AppState(recoveryStore: store, engine: engine)
+            app.prepareSessionRecovery(for: engine)
+            XCTAssertNotNil(engine.recoveryCapture)
+            await engine.installNanoRecordingForTesting(session, samples: samples)
+            XCTAssertTrue(engine.currentTranscript.isEmpty)
+            app.status = .recording
+            await app.stopDictation()
+
+            XCTAssertEqual(app.status, .idle)
+            XCTAssertTrue(app.lastTranscript.isEmpty)
+            if hasSpeech {
+                XCTAssertEqual(store.entries.count, 1)
+                let entry = try XCTUnwrap(store.entries.first)
+                XCTAssertTrue(entry.hasAudio)
+                XCTAssertNil(entry.completedTranscript)
+                XCTAssertEqual(try RecoveryAudioReader(url: store.audioURL(id: entry.id)).nextSamples(), samples)
+                XCTAssertTrue(store.errorMessage?.contains("available in History") == true)
+            } else {
+                XCTAssertTrue(store.entries.isEmpty)
+                XCTAssertNil(store.errorMessage)
+            }
+        }
+    }
+    #endif
+
     func testCancelDuringProcessingNeverDeliversLateResultAndKeepsRecovery() async throws {
         let previousHistory = Settings.shared.transcriptHistory
         let previousPreserve = Settings.shared.preserveCancelledSessions

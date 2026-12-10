@@ -131,3 +131,35 @@ XCTest performance tests run one unrecorded warm-up plus the configured
 measurement iterations ([Apple documentation](https://developer.apple.com/documentation/xctest/xctmeasureoptions/iterationcount)).
 XCTest memory metrics measure memory change during the block, not the app's
 high-water mark ([Apple documentation](https://developer.apple.com/documentation/xctest/xctmemorymetric)).
+
+## Nano versus Parakeet stop-to-paste
+
+The opt-in `NanoLiveLatencyTests` benchmark replays both 16 kHz mono WAVs
+at the converted microphone sample boundary in real time. It starts and stops
+physical capture through the normal app path, suppresses ambient samples during
+the fixture replay, and verifies insertion into a disposable TextEdit document
+through Accessibility. Use a short recording under 12 seconds and a longer one
+over 12 seconds. The development app needs microphone and Accessibility access,
+and TextEdit must stay in the foreground during each trial. The test can download
+Nano on its first run. Install Parakeet v3 beforehand.
+
+Run the test serially with an optimized development build. Set
+`TEST_RUNNER_NANO_LIVE_MIC_MATCH` to part of the name of the intended microphone
+if the default input is unsuitable.
+
+```sh
+TEST_RUNNER_NANO_LIVE_SHORT_AUDIO=/absolute/path/short.wav \
+TEST_RUNNER_NANO_LIVE_LONG_AUDIO=/absolute/path/long.wav \
+TEST_RUNNER_NANO_LIVE_REPETITIONS=5 \
+xcodebuild -project "Dictate Anywhere.xcodeproj" -scheme "Dictate Anywhere" \
+  -configuration Debug -destination 'platform=macOS,arch=arm64' \
+  -xcconfig Config/Signing.local.xcconfig SWIFT_OPTIMIZATION_LEVEL=-O \
+  GCC_OPTIMIZATION_LEVEL=3 -parallel-testing-enabled NO \
+  -only-testing:Dictate\ AnywhereTests/NanoLiveLatencyTests test
+```
+
+Pair successful `dictation.stopToInsertion` spans with the `NANO_LIVE`
+verification lines. The test's editor check happens after Stop returns and
+includes subsequent observation overhead. Use the span for timing and the
+editor check to confirm actual delivery. With five trials per condition,
+report the median and range.
